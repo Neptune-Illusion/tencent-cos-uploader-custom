@@ -172,7 +172,7 @@ describe('uploadFile - 默认命名', () => {
 		);
 		expect(req.method).toBe('PUT');
 		expect(req.contentType).toBe('image/png');
-		expect(req.headers.Host).toBe('b-125.cos.ap-guangzhou.myqcloud.com');
+		expect(req.headers).not.toHaveProperty('Host');
 		expect(req.headers.Authorization).toBe('q-sign-mock');
 	});
 

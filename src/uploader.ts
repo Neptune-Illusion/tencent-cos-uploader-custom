@@ -52,10 +52,8 @@ export class TencentCosUploader {
 			const response = await requestUrl({
 				url: `https://${host}/?max-keys=1`,
 				method: 'GET',
-				headers: {
-					Host: host,
-					Authorization: authorization,
-				},
+				// Host 参与签名,但不能手动设置:Electron net 会以 ERR_INVALID_ARGUMENT 拒绝
+				headers: { Authorization: authorization },
 				throw: false,
 			});
 
@@ -126,10 +124,7 @@ export class TencentCosUploader {
 			method: 'PUT',
 			contentType,
 			body: arrayBuffer,
-			headers: {
-				Host: host,
-				Authorization: authorization,
-			},
+			headers: { Authorization: authorization },
 			throw: false,
 		});
 
