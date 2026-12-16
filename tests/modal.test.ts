@@ -112,3 +112,24 @@ describe('FR-03 batch modals', () => {
 		} finally { vi.unstubAllGlobals(); }
 	});
 });
+
+describe('FR-04 体检弹窗', () => {
+	it('孤儿检测为明确可选第二步；关闭保留主报告，选择只结算一次', async () => {
+		const { requestOrphanCheck } = await import('../src/modal');
+		const closed = requestOrphanCheck(app, 'HTTP 200：1'); Modal.lastInstance?.close(); await expect(closed).resolves.toBe(false);
+		ButtonComponent.instances = [];
+		const enabled = requestOrphanCheck(app, 'HTTP 200：1'); ButtonComponent.instances.find(button => button.text === '检测孤儿对象')?.clickHandler?.();
+		Modal.lastInstance?.close(); await expect(enabled).resolves.toBe(true);
+	});
+	it('结果使用可复制的只读文本框，复制失败可手动选择', async () => {
+		const { showLinkCheckReport } = await import('../src/modal'); const { vi } = await import('vitest');
+		const writeText = vi.fn(async (_text: string) => undefined); vi.stubGlobal('navigator', { clipboard: { writeText } });
+		try {
+			showLinkCheckReport(app, 'COS 链接体检\n笔记:2 | HTTP 404');
+			await ButtonComponent.instances.find(button => button.text === '复制报告')?.clickHandler?.();
+			expect(writeText).toHaveBeenCalledWith('COS 链接体检\n笔记:2 | HTTP 404');
+			const modal = Modal.lastInstance as unknown as { contentEl: { createEl: Mock } };
+			expect(modal.contentEl.createEl).toHaveBeenCalledWith('h2', { text: 'COS 链接体检报告（只读）' });
+		} finally { vi.unstubAllGlobals(); }
+	});
+});

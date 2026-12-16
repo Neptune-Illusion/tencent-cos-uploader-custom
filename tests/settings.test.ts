@@ -67,7 +67,7 @@ describe('display', () => {
 			'允许的文件类型',
 			'上传与下载完整性校验',
 			'批量与排除规则', '批量并发数', '排除文件夹', '排除标签', '本地删除方式', '内容去重', '按 MD5 去重', '重建去重索引', '备份桶', '启用备份桶', '备份 Bucket', '备份 Region', '备份路径前缀', '备份自定义域名', '备份 Secret Id', '备份 Secret Key', '备份失败策略', '图片处理', '压缩图片', '转换 WebP', '图片质量', '最大图片宽度', '最大图片高度', '文字水印', '水印文字', '水印透明度', '水印位置', '允许自定义 CDN 域名', '测试链接', '密钥加密存储',
-			'测试上传',
+			'权限与连接检查',
 		]);
 	});
 
@@ -257,12 +257,12 @@ describe('图片有效期', () => {
 
 describe('测试连接按钮', () => {
 	async function clickTest(): Promise<void> {
-		await setting('测试上传').button?.clickHandler?.();
+		await setting('权限与连接检查').button?.clickHandler?.();
 	}
 
 	it('按钮文案', () => {
 		render();
-		expect(setting('测试上传').button?.text).toBe('测试连接');
+		expect(setting('权限与连接检查').button?.text).toBe('测试连接');
 	});
 
 	it('未初始化上传器：提示先配置', async () => {
@@ -297,7 +297,7 @@ describe('测试连接按钮', () => {
 			),
 		};
 
-		const btn = setting('测试上传').button;
+		const btn = setting('权限与连接检查').button;
 		// 第一次点击
 		const firstClick = clickTest();
 		expect(btn?.disabled).toBe(true);

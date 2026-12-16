@@ -82,6 +82,8 @@ describe('onload', () => {
 		expect(pluginMocks.addCommand.mock.calls.map((c) => c[0].id)).toEqual([
 			'sync-all-vault-attachments-to-cos',
 			'download-all-cos-attachments-to-vault',
+			'check-cos-links',
+			'upload-current-note-images-to-cos',
 		]);
 	});
 

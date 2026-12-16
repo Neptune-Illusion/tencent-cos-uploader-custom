@@ -12,11 +12,14 @@ import {
 	extractAttachmentLinks,
 } from './attachment-links';
 import { ImageResizer } from './image-resizer';
-import { confirmOperation, requestMasterPassword, previewBatch, BatchProgressModal, showBatchReport } from './modal';
+import { confirmOperation, requestMasterPassword, previewBatch, BatchProgressModal, showBatchReport, requestOrphanCheck, showLinkCheckReport } from './modal';
+import { LinkChecker, formatLinkCheckReport } from './link-checker';
+import { CosClient } from './cos-client';
+import { defaultObjectOrigin } from './domain-policy';
 import { resolveLocalAttachment, isUploadableAttachment } from './attachment-resolver';
 import { shouldExcludeNote } from './exclusion-rules';
 import { NoteTransaction, type EditorBinding } from './note-transaction';
-import { NoteSyncService, type NoteResult } from './note-sync-service';
+import { NoteSyncService, redactReport, type NoteResult } from './note-sync-service';
 import { BatchRunner, formatBatchPlan, formatBatchReport } from './batch-runner';
 import { CredentialVault } from './credential-vault';
 import { DedupeIndex } from './dedupe-index';
@@ -58,6 +61,8 @@ export default class TencentCosPlugin extends Plugin {
 	private activeBatch: BatchRunner | null = null;
 	private batchPending = false;
 	private batchProgress: BatchProgressModal | null = null;
+	private activeLinkCheck: LinkChecker | null = null;
+	private linkProgress: BatchProgressModal | null = null;
 	private permanentModeConfirmed = false;
 	private readonly downloadPaths = new Map<string, number>();
 
@@ -124,6 +129,7 @@ export default class TencentCosPlugin extends Plugin {
 	}
 	lockCredentials(): void {
 		this.activeBatch?.cancel();
+		this.activeLinkCheck?.cancel();
 		this.credentialGeneration++;
 		this.uploader = null;
 		this.credentialVault?.lock();
@@ -327,6 +333,59 @@ export default class TencentCosPlugin extends Plugin {
 	private registerCommands(): void {
 		this.addCommand({ id: 'sync-all-vault-attachments-to-cos', name: '批量同步库内附件到 COS', callback: () => this.runBatch('upload') });
 		this.addCommand({ id: 'download-all-cos-attachments-to-vault', name: '批量下载 COS 附件到本地', callback: () => this.runBatch('download') });
+		this.addCommand({ id: 'check-cos-links', name: '检查 COS 链接（体检）', callback: () => this.checkCosLinks() });
+		this.addCommand({ id: 'upload-current-note-images-to-cos', name: '上传当前笔记图片到 COS', callback: () => this.uploadCurrentNoteImages() });
+	}
+	private async uploadCurrentNoteImages(): Promise<void> {
+		// 在任何异步解锁/确认前固定笔记身份。
+		const note = this.app.workspace.getActiveFile();
+		if (!note) { new Notice('没有活动笔记'); return; }
+		if (note.extension.toLowerCase() !== 'md') { new Notice('当前文件不是 Markdown 笔记'); return; }
+		try {
+			const text = (await this.transaction().snapshot(note)).text;
+			if (shouldExcludeNote(this.app, note, this.settings, text).excluded) { new Notice('该笔记被排除规则跳过'); return; }
+			const service = await this.syncService(true);
+			if (!await this.confirmPermanent(service.settings)) return;
+			const result = await service.run(note, { mode: 'images-only', includeExternalImages: false, permanentConfirmed: true });
+			if (result.excluded) { new Notice('该笔记被排除规则跳过'); return; }
+			new Notice(result.referenceCount ? `当前笔记图片上传：成功 ${result.uploadedCount}，失败 ${result.failedCount}，去重 ${result.dedupedCount}` : '当前笔记没有可上传的本地图片');
+			this.notifyCleanup(result);
+			if (result.failures.length) showBatchReport(this.app, redactReport(result.failures.map(failure => `${failure.notePath}:${failure.line ?? ''} | ${failure.raw ?? failure.key ?? ''} | ${failure.reason}`).join('\n')));
+		} catch (error) { new Notice(`当前笔记图片上传失败：${getErrorMessage(error)}`); }
+	}
+	private async checkCosLinks(): Promise<void> {
+		if (this.activeLinkCheck) { this.linkProgress?.open(); new Notice('已有 COS 链接体检正在运行'); return; }
+		const settings = { ...this.settings }, generation = this.credentialGeneration;
+		try { defaultObjectOrigin(settings); } catch { new Notice('请先配置合法的 COS 存储桶和地域'); return; }
+		const checker = new LinkChecker(this.app, settings, async note => (await this.transaction().snapshot(note)).text, () => this.vaultRevision);
+		this.activeLinkCheck = checker;
+		let progress = new BatchProgressModal(this.app, () => checker.cancel(), 'COS 链接体检（只读）');
+		this.linkProgress = progress;
+		const update = (state: { phase: string; completed: number; total: number }): void => progress.update(`${state.phase === 'scan' ? '扫描笔记' : state.phase === 'check' ? '检查原 URL' : '列举对象页'} ${state.completed}${state.total ? `/${state.total}` : ''}`);
+		try {
+			progress.open();
+			const report = await checker.scan(update);
+			await checker.check(report, update);
+			progress.finish(); this.linkProgress = null;
+			if (!checker.token.cancelled && report.scanComplete && await requestOrphanCheck(this.app, formatLinkCheckReport(report).split('\n').slice(0, 4).join('\n'))) {
+				try {
+					if (checker.token.cancelled) throw new Error('操作已取消');
+					const { vault } = this.services();
+					if (!await vault.ensureUnlocked(async () => (await requestMasterPassword(this.app, 'unlock', '孤儿对象只读列举'))?.password ?? null)) throw new Error('已取消密钥解锁');
+					this.assertOperationActive(generation);
+					if (!checker.token.cancelled) {
+						const credentials = vault.getCredentials('primary');
+						if (!credentials.secretId || !credentials.secretKey) throw new Error('COS 凭据不可用');
+						const client = new CosClient(settings, credentials);
+						progress = new BatchProgressModal(this.app, () => checker.cancel(), '孤儿对象检测（只读）'); this.linkProgress = progress; progress.open();
+						await checker.findOrphans(report, client, update);
+					}
+				} catch { report.orphans = { state: 'incomplete', objects: [], totalBytes: 0, message: '无法列举孤儿对象：密钥未解锁、凭据不可用或操作已取消；链接检查结果仍保留' }; }
+			}
+			report.cancelled = checker.token.cancelled;
+			if (!this.unloaded) showLinkCheckReport(this.app, formatLinkCheckReport(report));
+		} catch { if (!this.unloaded) new Notice('COS 链接体检失败，请检查配置或笔记读取状态'); }
+		finally { progress.finish(); this.linkProgress = null; this.activeLinkCheck = null; }
 	}
 	private transaction(): NoteTransaction { return this.noteTransaction ??= new NoteTransaction(this.app); }
 	private async syncService(readonlyPlan = false): Promise<NoteSyncService> {

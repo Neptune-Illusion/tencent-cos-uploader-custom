@@ -134,9 +134,9 @@ export function previewBatch(app: App, text: string): Promise<BatchPreviewChoice
 export class BatchProgressModal extends Modal {
 	private status: HTMLElement | null = null;
 	private completed = false;
-	constructor(app: App, private readonly cancel: () => void) { super(app); }
+	constructor(app: App, private readonly cancel: () => void, private readonly heading = '批量附件处理') { super(app); }
 	override onOpen(): void {
-		this.contentEl.createEl('h2', { text: '批量附件处理' });
+		this.contentEl.createEl('h2', { text: this.heading });
 		this.status = this.contentEl.createEl('p', { text: '正在扫描笔记…' });
 		new ButtonComponent(this.contentEl).setButtonText('取消任务').onClick(() => { this.cancel(); this.update('正在取消，等待在途操作结束…'); });
 	}
@@ -145,12 +145,13 @@ export class BatchProgressModal extends Modal {
 	override onClose(): void { if (!this.completed) this.cancel(); this.contentEl.empty(); }
 }
 export class BatchReportModal extends Modal {
-	constructor(app: App, private readonly text: string) { super(app); }
+	constructor(app: App, private readonly text: string, private readonly heading = '批量处理报告',
+		private readonly help = '可选择文本手动复制；失败项保留原文，重跑可重试。') { super(app); }
 	override onOpen(): void {
-		this.contentEl.createEl('h2', { text: '批量处理报告' });
+		this.contentEl.createEl('h2', { text: this.heading });
 		const area = this.contentEl.createEl('textarea');
 		area.value = this.text; area.readOnly = true; area.rows = 18;
-		this.contentEl.createEl('p', { text: '可选择文本手动复制；失败项保留原文，重跑可重试。' });
+		this.contentEl.createEl('p', { text: this.help });
 		new ButtonComponent(this.contentEl).setButtonText('复制报告').onClick(async () => {
 			try { await navigator.clipboard.writeText(this.text); }
 			catch { area.focus(); area.select(); }
@@ -159,3 +160,25 @@ export class BatchReportModal extends Modal {
 	override onClose(): void { this.contentEl.empty(); }
 }
 export function showBatchReport(app: App, text: string): void { new BatchReportModal(app, text).open(); }
+
+/** 孤儿扫描是可选第二步；关闭仍展示已完成的链接报告。 */
+class OrphanCheckModal extends Modal {
+	private settled = false;
+	constructor(app: App, private readonly summary: string, private readonly resolve: (enabled: boolean) => void) { super(app); }
+	override onOpen(): void {
+		this.contentEl.createEl('h2', { text: 'COS 链接检查已完成' });
+		this.contentEl.createEl('p', { text: this.summary });
+		this.contentEl.createEl('p', { text: '可选：完整分页列举当前桶与前缀，报告未被引用的对象，需要 ListBucket/ListObjects 权限，可能需要解锁密钥。全程只读，不删除任何对象。' });
+		for (const [label, enabled] of [['仅查看链接报告', false], ['检测孤儿对象', true]] as const) {
+			new ButtonComponent(this.contentEl).setButtonText(label).onClick(() => { this.settle(enabled); this.close(); });
+		}
+	}
+	private settle(enabled: boolean): void { if (!this.settled) { this.settled = true; this.resolve(enabled); } }
+	override onClose(): void { this.settle(false); this.contentEl.empty(); }
+}
+export function requestOrphanCheck(app: App, summary: string): Promise<boolean> {
+	return new Promise(resolve => new OrphanCheckModal(app, summary, resolve).open());
+}
+export function showLinkCheckReport(app: App, text: string): void {
+	new BatchReportModal(app, text, 'COS 链接体检报告（只读）', '可选择文本手动复制。HTTP 206 仅表示范围可达；本命令不会修改笔记或 COS 对象。').open();
+}

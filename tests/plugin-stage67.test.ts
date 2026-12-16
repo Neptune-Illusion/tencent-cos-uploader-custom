@@ -78,7 +78,7 @@ describe('batch command preview flow', () => {
 		const env = createEnv({ ...CONFIGURED, deleteLocalAfterUpload: true }); await env.plugin.onload(); const uploader = env.useFakeUploader(), note = makeFile('n.md'), pic = makeFile('a.png');
 		env.contents.set(note, '![[a.png]]'); env.app.vault.getFiles.mockReturnValue([note, pic]); vi.mocked(previewBatch).mockResolvedValueOnce(choice);
 		await command(env); expect(uploader.uploadFile).not.toHaveBeenCalled(); expect(env.app.vault.process).not.toHaveBeenCalled(); expect(env.app.vault.createBinary).not.toHaveBeenCalled(); expect(env.app.fileManager.trashFile).not.toHaveBeenCalled();
-		expect(env.pluginMocks.addCommand.mock.calls.map(([item]) => item.id)).toEqual(['sync-all-vault-attachments-to-cos', 'download-all-cos-attachments-to-vault']);
+		expect(env.pluginMocks.addCommand.mock.calls.map(([item]) => item.id)).toEqual(['sync-all-vault-attachments-to-cos', 'download-all-cos-attachments-to-vault', 'check-cos-links', 'upload-current-note-images-to-cos']);
 	});
 	it('预演和执行使用同一设置快照，弹窗期间设置改变不偷偷开启删除', async () => {
 		const env = createEnv(CONFIGURED); await env.plugin.onload(); env.useFakeUploader(); const note = makeFile('n.md'), pic = makeFile('a.png'); env.contents.set(note, '![[a.png]]'); env.app.vault.getFiles.mockReturnValue([note, pic]);

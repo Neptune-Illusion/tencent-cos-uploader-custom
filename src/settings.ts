@@ -434,7 +434,7 @@ export class TencentCosSettingTab extends PluginSettingTab {
 
 	private addTestConnectionSetting(): void {
 		new Setting(this.containerEl)
-			.setName('测试上传')
+			.setName('权限与连接检查')
 			.setDesc('只读检查 ListObjects 权限，不验证上传权限；缺少 ListBucket 不会禁用上传。')
 			.addButton((button) => {
 				button.setButtonText('测试连接').onClick(() => {

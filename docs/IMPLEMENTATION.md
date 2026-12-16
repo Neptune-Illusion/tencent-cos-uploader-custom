@@ -1,4 +1,62 @@
-# 阶段 6–7 实施记录（当前）
+# 阶段 8–9 实施记录（当前）
+
+本轮按工单明确的 FR 范围编号：阶段 8 交付 FR-04 只读链接体检与 FR-11 当前笔记图片命令；阶段 9 更新 README、实施对照和独立插件 1.2.0 元数据。`DESIGN.md` 第 6 节原提交编号不同，以本轮范围为准。阶段 1–7 为已合入基线（26 个文件、582 个测试）。本次没有运行正式 `pnpm build`、部署或访问真实 Obsidian 库/COS；下方 Hermes 栏均为待实测，不能据此认定真机验收完成。
+
+## FR → 实现文件 → 测试 → Hermes 实测
+
+| FR | 实现文件/入口 | 自动化测试 | Hermes 实测结果 |
+| --- | --- | --- | --- |
+| FR-01 完整性校验 | `src/object-verifier.ts`、`src/uploader.ts`、`src/note-sync-service.ts` | `tests/object-verifier.test.ts`、`tests/uploader.test.ts`、`tests/plugin-integrity.test.ts`、`tests/plugin-current-images.test.ts` | **待填写**：真实 PUT/HEAD/GET、分片 ETag、校验失败保留源文件 |
+| FR-02 跨会话去重 | `src/dedupe-index.ts`、`src/cos-client.ts`、`src/uploader.ts` | `tests/dedupe-index.test.ts`、`tests/uploader-pipeline.test.ts`、`tests/plugin-current-images.test.ts` | **待填写**：跨会话/跨笔记、分页/403、相同内容不增加主备对象 |
+| FR-03 批量预演/并发/取消/报告 | `src/batch-runner.ts`、`src/operation-control.ts`、`src/note-transaction.ts`、`src/main.ts`、`src/modal.ts` | `tests/batch-runner.test.ts`、`tests/note-committer.test.ts`、`tests/plugin-stage67.test.ts`、`tests/modal.test.ts` | **待填写**：两方向预演、取消、部分成功、600篇/2000引用规模 |
+| FR-04 全库原 URL 体检 | `src/link-checker.ts`：`scan/check/findOrphans/formatLinkCheckReport`；`src/main.ts`：`checkCosLinks`；`src/modal.ts`：可选第二步与只读报告 | `tests/link-checker.test.ts`、`tests/plugin-link-checker.test.ts`、`tests/modal.test.ts`、`tests/plugin-lifecycle.test.ts` | **待填写**：200/404/网络错误、私有 HEAD 403→GET、过期 URL、Range 206、多页孤儿/403、取消/复制、只读差异比对 |
+| FR-05 命名与路径安全 | `src/naming.ts`、`src/domain-policy.ts`、`src/attachment-links.ts` | `tests/naming.test.ts`、`tests/domain-policy.test.ts`、`tests/attachment-links.test.ts`、`tests/plugin-current-images.test.ts` | **待填写**：复杂中文/括号路径、hash8/WebP命名、禁止覆盖 |
+| FR-06 删除策略 | `src/attachment-cleanup.ts`、`src/note-transaction.ts`、`src/settings.ts`、`src/main.ts` | `tests/attachment-cleanup.test.ts`、`tests/plugin-stage67.test.ts`、`tests/plugin-current-images.test.ts` | **待填写**：关闭/trash/permanent、共享引用/原字节变化/保存失败保护 |
+| FR-07 排除规则 | `src/exclusion-rules.ts`、`src/note-sync-service.ts`、`src/main.ts` | `tests/exclusion-rules.test.ts`、`tests/plugin-stage67.test.ts`、`tests/plugin-current-images.test.ts`、`tests/plugin-link-checker.test.ts` | **待填写**：当前未保存标签/目录、自动/手动入口；下载/体检不受排除影响 |
+| FR-08 主备传输 | `src/uploader.ts`、`src/credential-vault.ts` | `tests/uploader-pipeline.test.ts`、`tests/plugin-current-images.test.ts` | **待填写**：独立凭据、同字节、主命中补备份、warn/abort |
+| FR-09 图片处理 | `src/image-pipeline.ts`、`src/uploader.ts` | `tests/image-pipeline.test.ts`、`tests/uploader-pipeline.test.ts`、`tests/plugin-current-images.test.ts` | **待填写**：Electron/iOS/Android真实画布、WebP、文字水印、原图回退 |
+| FR-10 域名/密钥 | `src/domain-policy.ts`、`src/credential-vault.ts`、`src/secret-crypto.ts`、`src/settings-store.ts`、`src/settings.ts` | `tests/domain-policy.test.ts`、`tests/credential-vault.test.ts`、`tests/settings-store.test.ts`、`tests/settings.test.ts`、`tests/plugin-link-checker.test.ts` | **待填写**：私有/CDN/错误域名、加密迁移/锁定、移动端WebCrypto、原URL检查不解锁 |
+| FR-11 当前笔记本地图片命令 | `src/main.ts`：`uploadCurrentNoteImages` → `NoteSyncService.run(note, {mode:'images-only', includeExternalImages:false})` | `tests/plugin-current-images.test.ts`、`tests/plugin-lifecycle.test.ts`、共享解析/上传管线回归 | **待填写**：wiki子目录/Markdown/普通图片链接、PDF/媒体/外链保留、切活动笔记、无活动/非md/排除、处理/校验/去重/删除 |
+
+## 本轮实现与边界
+
+- 注册 `check-cos-links` 和 `upload-current-note-images-to-cos`，保留两个旧批量 id。当前图片命令在任何异步解锁前固定活动笔记，只接受 Markdown；先读取权威文本执行排除检查，复用共享服务与笔记锁/提交事务。图片以解析后的真实扩展名分类，支持现有全部图片扩展名，非图片附件、外部 URL、代码及其他笔记逐字保留。上传器配置/命名、图片处理、完整性、去重、备份、永久确认和全库删除保护保持共用。解锁不恢复其他笔记暂缓的自动任务。
+- 体检使用共享位置解析及严格配置域名识别，扫描全库（包括上传排除与备份笔记），使用当前编辑器文本。按完整 URL 去重网络检查、按解码一次的 key 去重对象，各 URL 保留全部笔记路径/行号。原 URL HEAD 失败后回退同 URL Range GET；不重签、不发额外 Authorization、不让过期链接冒充健康。HTTP 200、206、失败和未完成分别统计，206 只说明范围可达。
+- 网络并发沿用 1–8 `batchConcurrency`；进度约150ms节流并保证终态更新；扫描每50篇让出事件循环。取消后不开始新 URL/GET 回退/分页，等待在途请求返回。`requestUrl` 不保证物理取消，也不能对忽略 Range 的服务端施加流式硬体积上限。
+- 主报告完成后孤儿检测作为可选第二步；关闭选择窗仍显示主报告。只有明确选择时才请求解锁并创建只读 ListObjects 客户端，不调用 uploader 初始化、索引保存、设置保存或恢复暂缓上传。列举走规范 HTTPS 桶域名，prefix 加 `/` 边界，完整分页并检测重复/缺失 marker，按 key 合并重复项，过滤目录占位与前缀外对象。
+- 所有引用（包括404/过期URL）仍进入孤儿差集。扫描读取/解析失败、取消、分页失败/无效XML/重复marker、笔记集合/库版本/当前文本变化时不输出部分孤儿清单或确定总量。完整列举后再核对笔记集合及文本；HTTP 403 明确报告缺少 ListBucket/ListObjects 权限，不影响主报告。
+- 报告弹窗使用只读文本框和浏览器剪贴板，失败可手动选择复制；URL query/签名与底层敏感错误脱敏，不在控制台记录请求。体检路径没有本地或云对象的写入/删除接口。设置页原“测试上传”标题纠正为“权限与连接检查”，准确说明只读列举不验证上传能力。
+- `manifest.json`：id=`tencent-cos-uploader-custom`、name=`Tencent Cloud COS Uploader (Custom)`、version=`1.2.0`，保留 minAppVersion=`1.6.6`/移动端支持；`package.json` version 与 `versions.json` 新版本映射同步。README 更新独立安装/迁移、全部设置/命令/权限和功能边界。
+
+## 本轮验证
+
+- 首轮正式环境 `pnpm test`：**29个文件、628个测试通过**。最终增加3个安全场景后，直接运行同一 lockfile 对应的项目 Vitest：`node node_modules/vitest/vitest.mjs run`，**29个文件、631个测试全部通过**，原582个场景保留，本轮新增49个。
+- `node node_modules/typescript/bin/tsc --noEmit --skipLibCheck` 通过；`node node_modules/eslint/bin/eslint.js src tests`：**0 error，37 warning**（界面COS大小写、最低版本API、历史浏览器/测试Node API等）；`git diff --check` 通过。
+- 使用现有 esbuild 生产参数（bundle/external/ES2021/CJS/minify）构建到 `/private/tmp/tencent-cos-stage89-main.js` 成功，metafile 的运行时 external import 仅 `obsidian`。未运行会覆盖仓库产物的 `pnpm build`。仓库 `main.js` 既有改动保留，本轮未写入该文件，复核 SHA-256 为 `af9db78c5f0d48cb79738918d328e2bde7f0d29dc11c77ae3cbcdadb2cde0e55`。
+- 环境事件：改动 package 版本后再次执行 `pnpm test`，本机 pnpm 12 意外触发自动依赖准备，网络受限导致失败，已中止。没有主动运行安装命令、下载新包或修改依赖声明/lockfile；从本机旧 lockfile 对应的内容存储恢复现有包文件、已构建二进制、依赖链接与权限，不运行生命周期脚本，随后直接调用项目工具完成上述最终验证。pnpm 的工作区校验状态可能仍需 Hermes 处理；避免未经确认重触发自动准备。恢复辅助脚本与日志仅在 `/private/tmp`，不进入交付代码。
+- 未执行提交、部署、实际 COS 请求或真实 Obsidian 库读写。本轮测试全部使用内存库/模拟网络，图片集成用模拟图片输出，不将其当作真实 canvas 或云权限验收。
+
+## Hermes 构建/部署/实测交接
+
+| 项目 | 待执行事项 | 结果/环境/日志（占位） |
+| --- | --- | --- |
+| 完整测试与正式构建 | 核对现有依赖/包管理器状态后执行完整测试及 `pnpm build`，生成最终 `main.js`；如 pnpm 自动准备受限，可先直接调用上列项目工具复验 | **待 Hermes 填写** |
+| 独立测试库部署 | 先备份库和 data.json，部署 id 为 `tencent-cos-uploader-custom` 的产物，避免与上游同时自动上传，验证旧设置迁移/历史链接不被无故改写 | **待 Hermes 填写** |
+| FR-04 原 URL | 公有200、404、网络错误、私有HEAD403→GET200、过期签名仍失败、206单列、CDN授权/外域过滤；记录并发与进度/取消/复制回退 | **待 Hermes 填写** |
+| FR-04 孤儿与只读 | 使用测试前缀验证多页key/size/总量、目录占位、无ListBucket403、取消/页失败/笔记读取失败无确定清单；比对笔记内容与COS对象，确认零改写/零删除 | **待 Hermes 填写** |
+| FR-11 当前笔记 | wiki子目录/中文括号/宽度/Markdown/普通图片链接；PDF/音视频/压缩包/外链/COS图片保留；无活动/非md/目录与标签排除；切活动笔记仍只写原笔记 | **待 Hermes 填写** |
+| 共用处理链 | 实际图片处理、跨笔记去重、主备warn/abort、完整性失败不改链/删本地；关闭/trash/permanent与共享引用保护 | **待 Hermes 填写** |
+| Electron/iOS/Android | 真实画布与内存、WebCrypto、弹窗触控/剪贴板、后台/取消、保存与回收站/永久删除；600篇/2000引用规模抽查 | **待 Hermes 填写** |
+
+## 本轮改动文件
+
+- 新增源码：`src/link-checker.ts`。修改源码：`src/main.ts`、`src/modal.ts`、`src/settings.ts`。
+- 新增测试：`tests/link-checker.test.ts`、`tests/plugin-link-checker.test.ts`、`tests/plugin-current-images.test.ts`。修改测试/替身：`tests/modal.test.ts`、`tests/mocks/modal.ts`、`tests/plugin-lifecycle.test.ts`、`tests/plugin-stage67.test.ts`、`tests/settings.test.ts`。
+- 文档与发布元数据：`README.md`、`docs/IMPLEMENTATION.md`、`manifest.json`、`package.json`、`versions.json`。不包含 `main.js`，未改依赖字段或 `pnpm-lock.yaml`。
+
+---
+
+# 阶段 6–7 实施记录（历史）
 
 本轮阶段编号以本次工单明确的范围为准：阶段 6 为共享解析/resolve、NoteSyncService、NoteTransaction、FR-06/07 与全部旧上传/下载入口；阶段 7 为 FR-03 批量预演、调度、进度、取消与报告。`DESIGN.md` 第 6 节原表格的提交编号不同；阶段 1–5 已完成，以下保留其历史记录。
 
