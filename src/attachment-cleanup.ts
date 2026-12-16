@@ -35,11 +35,11 @@ export class AttachmentCleanup {
 				if (!scan.complete) throw new Error('引用语法无法完整解析，保留附件');
 				for (const link of scan.links) {
 					if (link.isExternal) continue;
-					const resolved = resolveLocalAttachment(this.app, link.path, note);
+					const resolved = resolveLocalAttachment(this.app, link.path, note, link.syntax);
 					if (resolved?.path === file.path) return true;
 					// 未解析/歧义的同名引用无法证明安全，保守保留。
 					if (!resolved) {
-						const path = localAttachmentPath(link.path);
+						const path = localAttachmentPath(link.path, link.syntax);
 						if (path === null) throw new Error('本地引用路径无法安全解析，保留附件');
 						if (path.split('/').pop()?.toLowerCase() === file.name.toLowerCase()) return true;
 					}

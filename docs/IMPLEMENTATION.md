@@ -1,6 +1,28 @@
-# CODEX-REVIEW B1～B5 修复记录（2026-12-16，当前）
+# CODEX-REVIEW-2 剩余阻塞修复（2026-12-16，当前）
 
-本轮逐项修复 `docs/CODEX-REVIEW.md` 的全部五个阻塞问题。以下为本次源码与模拟环境回归结果；后文 Hermes 实测表保留为历史交接，不能替代本轮边界复测或移动端发布验收。
+本次按用户明确范围修复 B1/B3，并落实 B4 平台范围调整。只修改必要源码、测试与文档；不更新 `main.js`、manifest 版本或依赖，不降级已实现的全局限流与图片预算。
+
+- B1：Markdown destination 单层还原全部 ASCII 标点反斜杠转义、十进制/十六进制数值实体及常见命名实体；wiki 保留字面路径。无法可靠解释的实体、非法码点或不支持语法均使保护扫描不完整，删除/暂存回滚保留附件，孤儿检测不发布确定清单。补齐嵌套/尖括号/引用式目标、两种删除模式、下载提交冲突，以及未保存编辑器与滞后元数据组合回归。
+- B3：图片 wiki 使用完整、原始未编码路径，保留宽度；非图片 Markdown 目标按 Obsidian 的 `decodeURI` 边界编码，空格/中文/括号/字面百分号正确往返，`&` 使用实体保护。共享解析器按链接语法区分是否解码。创建前净化文件名中的 `#` 及图片 wiki 分隔符；若附件目录仍无法安全表达，在创建前失败并保留原文。新增 PNG/PDF、中文、空格目录、字面 `%`/`%20`/`%25`、保留字符和同名路径的独立解析边界断言。
+- B4：用户确认所有功能验证均在 Mac 实际测试库中完成。本次发布验收仅限 macOS Obsidian 真实测试库；iOS/Android 真机验收范围外、未验证，不作为发布门槛。manifest 保持 `isDesktopOnly=false`，既有跨实例全局限 1、源像素/画布/总量预算与回退代码全部保留。已记录的 Mac 实测环境为 Obsidian 1.15.1、独立测试库，结果见下方 Hermes 实测表。
+- 文档：清理本文件原有 13 处行尾空白，README 更新已记录 Mac 实测与未验证范围，移除“待 Hermes 填写”。
+
+本轮验证（使用已有依赖，未安装或更新依赖）：
+
+- `node node_modules/vitest/vitest.mjs run --no-cache`：**31 个文件、731 项全部通过**，保留原有行为覆盖，新增 50 项回归。
+- `node node_modules/typescript/bin/tsc --noEmit --skipLibCheck --incremental false`：通过。
+- `node node_modules/eslint/bin/eslint.js src tests --format json`：**0 error、41 warning**，与原有警告数一致。
+- 以生产打包选项执行 esbuild `write:false` 内存构建：通过，运行时 external 仅 `obsidian`；未覆盖 `main.js`。
+- 只读提取本机 Obsidian 1.15.1 原始 `worker.js` 与 `getFirstLinkpathDest/getLinkpathDest`，以独立上下文、内存文件索引对照：**37 个场景通过**。覆盖 PNG/PDF、空格目录/中文、括号、字面百分号/实体样式文件名/保留字符、同名路径，以及反斜杠转义/十进制与十六进制/命名实体的嵌套、尖括号、引用式目标；不安全路径在创建前拒绝。核对 Markdown 元数据使用 `decodeURI`、wiki 不解百分号编码，测试的独立解析边界据此编写。
+- `git diff --check` 通过；本文件原有 13 处行尾空白已移除。
+
+既有 Mac 实测记录与本轮补丁验证分别记载。本轮未部署新产物或读写任何真实库，新增边界测试和实际程序离线验证不等于已在 Mac 库重新验收；iOS/Android、最低 Obsidian 版本、真实大库规模仍未验证。
+
+---
+
+# CODEX-REVIEW B1～B5 修复记录（2026-12-16，历史）
+
+本轮逐项修复 `docs/CODEX-REVIEW.md` 的全部五个阻塞问题。以下为本次源码与模拟环境回归结果；后文 Hermes 实测表保留为历史交接，不能替代后续边界复测。当前平台范围见本文开头，移动端真机验收不属于本次发布门槛。
 
 | 阻塞项 | 修复文件与行为 | 新增回归测试 |
 | --- | --- | --- |
@@ -19,7 +41,7 @@
 - `git diff --check`：通过（本轮工作区 diff）。
 - 未修改 `main.js`、`manifest.json`、README 或依赖；未部署、未访问/操作 Obsidian 测试库或生产库、未请求真实 COS。
 
-仍需 Hermes：重新运行 `pnpm test` / `pnpm build`；在授权测试环境复测上述 B1～B5 的 Obsidian 实际解析/编辑/落盘/设置交互。重点核对嵌套/引用式共享附件两种删除模式及孤儿清单、未保存编辑与刷新/批量交错、复杂附件路径往返、加密复用模式新增独立备份并上传。iOS/Android 的大图预算回退、并发内存峰值与最低 Obsidian 版本兼容性、真实大库规模仍未实测，不能标为已验收。尺寸头损坏/未知布局只能在解码后复查，预算为估算而非浏览器进程内存硬上限，移动端真机仍是发布门槛。
+仍需 Hermes：重新运行 `pnpm test` / `pnpm build`；在授权测试环境复测上述 B1～B5 的 Obsidian 实际解析/编辑/落盘/设置交互。重点核对嵌套/引用式共享附件两种删除模式及孤儿清单、未保存编辑与刷新/批量交错、复杂附件路径往返、加密复用模式新增独立备份并上传。iOS/Android 的大图预算回退、并发内存峰值与最低 Obsidian 版本兼容性、真实大库规模仍未实测，不能标为已验收。尺寸头损坏/未知布局只能在解码后复查，预算为估算而非浏览器进程内存硬上限，按用户确认，本次发布验收仅限 macOS Obsidian 真实测试库；iOS/Android 真机范围外、未验证，不再作为本次发布门槛。
 
 ---
 
@@ -63,7 +85,7 @@
 
 ## Hermes 构建/部署/实测交接
 
-| 项目 | 待执行事项 | 结果/环境/日志（占位） |
+| 项目 | 待执行事项 | 结果/环境/日志 |
 | --- | --- | --- |
 | 完整测试与正式构建 | 核对现有依赖/包管理器状态后执行完整测试及 `pnpm build`，生成最终 `main.js`；如 pnpm 自动准备受限，可先直接调用上列项目工具复验 | **完成**：pnpm 安装 spark-md5（lockfile 已更新），`pnpm test` 29 文件 631 测试全绿，`pnpm build` 成功，main.js 300,320 字节 |
 | 独立测试库部署 | 先备份库和 data.json，部署 id 为 `tencent-cos-uploader-custom` 的产物，避免与上游同时自动上传，验证旧设置迁移/历史链接不被无故改写 | **完成**：Mac 真实测试库 `/Users/matcha/obsidian-cos-test-vault`（Obsidian 1.15.1），插件 id `tencent-cos-uploader-custom` v1.2.0 已加载；settings 从原 data.json 字段合并默认值成功，未触碰生产库 |
@@ -71,7 +93,7 @@
 | FR-04 孤儿与只读 | 使用测试前缀验证多页key/size/总量、目录占位、无ListBucket403、取消/页失败/笔记读取失败无确定清单；比对笔记内容与COS对象，确认零改写/零删除 | **完成**：测试前缀下列出 1 个孤儿对象（153 字节）并显示总字节；体检前后笔记与 COS 对象无增删改；多页/403/页失败由单测覆盖 |
 | FR-11 当前笔记 | wiki子目录/中文括号/宽度/Markdown/普通图片链接；PDF/音视频/压缩包/外链/COS图片保留；无活动/非md/目录与标签排除；切活动笔记仍只写原笔记 | **完成**：当前笔记 Markdown 本地图片替换并删本地；PDF 附件与外部 COS 图片保留；标签排除实测跳过且 Notice；活动笔记外不处理由单测覆盖 |
 | 共用处理链 | 实际图片处理、跨笔记去重、主备warn/abort、完整性失败不改链/删本地；关闭/trash/permanent与共享引用保护 | **完成**：见 FR-01/02/06/08/09 实测；共享 img1.png 因仍被引用而保护保留；permanent 有确认弹窗 |
-| Electron/iOS/Android | 真实画布与内存、WebCrypto、弹窗触控/剪贴板、后台/取消、保存与回收站/永久删除；600篇/2000引用规模抽查 | **部分完成**：macOS Electron 1.15.1 真实画布/WebP/WebCrypto/弹窗/取消/回收站/永久删除已实测；iOS/Android 真机与 600 篇规模未测（由单测/模拟覆盖，属未验证项） |
+| macOS 验收；iOS/Android 范围外 | 真实画布与内存、WebCrypto、弹窗触控/剪贴板、后台/取消、保存与回收站/永久删除；600篇/2000引用规模抽查 | **部分完成**：macOS Electron 1.15.1 真实画布/WebP/WebCrypto/弹窗/取消/回收站/永久删除已实测；iOS/Android 真机范围外、未验证，不作为本次发布门槛；600 篇真实库规模未测，只有单测/模拟规模覆盖 |
 
 ## 本轮改动文件
 
@@ -90,11 +112,11 @@
 | 覆盖 | 实现文件 | 对应测试 |
 | --- | --- | --- |
 | 共享位置解析、保护代码/注释、平衡与转义括号、复杂 wiki 子路径、严格文件身份解析 | `src/attachment-links.ts`、`src/attachment-resolver.ts` | `tests/attachment-links.test.ts`、`tests/note-committer.test.ts`、`tests/attachment-cleanup.test.ts`、`tests/plugin-stage67.test.ts` |
-| FR-03 单篇顺序、跨入口 notePath 锁、偏移替换、process/编辑器 transaction、落盘确认与冲突保护 | `src/note-transaction.ts`、`src/note-sync-service.ts`、`src/main.ts` | `tests/note-committer.test.ts`、`tests/plugin-editor.test.ts`、`tests/plugin-sync.test.ts`、`tests/plugin-integrity.test.ts`、`tests/plugin-stage67.test.ts` | **通过**：预演弹窗显示 2 篇/本地引用 1/规则排除 2 篇等；「仅预演」只出报告不改文件；「开始执行」上传 spec.pdf 并改链删本地；12 图笔记点击取消后报告 取消 11/成功 2/失败 1，笔记保持逐链合法（部分成功项已改链、其余保留本地文件）；失败清单含 `Inbox/FR04.md:10` 外链 404。 
-| FR-06 关闭/trash/permanent、确认、原字节 MD5、全库剩余引用与变更检测、Markdown 永不删除 | `src/attachment-cleanup.ts`、`src/settings.ts`、`src/main.ts` | `tests/attachment-cleanup.test.ts`、`tests/settings.test.ts`、`tests/plugin-stage67.test.ts`、原有 sync/integrity 回归 | **通过**：`deleteLocalAfterUpload=false` 时 fr06a.png 保留；trash 模式移入回收站；permanent 模式弹出确认框，确认后 fr06b.png 永久删除；`.md` 未被删；共享 `Inbox/img1.png` 因其他笔记仍引用而保留。 
-| FR-07 路径段 glob、嵌套标签、当前文本/YAML、同步排除检查与延迟执行复查 | `src/exclusion-rules.ts`、`src/note-sync-service.ts`、`src/main.ts`、`src/settings.ts` | `tests/exclusion-rules.test.ts`、`tests/plugin-stage67.test.ts`、`tests/batch-runner.test.ts` | **通过**：`excludedFolders=Templates, Archive/项目` 批处理预演显示规则排除 2 篇且未改；含 `#excluded-tag` 的笔记执行当前笔记命令收到「该笔记被排除规则跳过」Notice，内容与本地文件均不变。 
-| FR-03 两方向只读预演、1–8 并发、主备/索引共享实际请求信号量、取消与进度 | `src/batch-runner.ts`、`src/operation-control.ts`、`src/uploader.ts`、`src/cos-client.ts`、`src/main.ts` | `tests/batch-runner.test.ts`、`tests/plugin-lifecycle.test.ts`、`tests/plugin-stage67.test.ts` | **通过**：预演弹窗显示 2 篇/本地引用 1/规则排除 2 篇等；「仅预演」只出报告不改文件；「开始执行」上传 spec.pdf 并改链删本地；12 图笔记点击取消后报告 取消 11/成功 2/失败 1，笔记保持逐链合法（部分成功项已改链、其余保留本地文件）；失败清单含 `Inbox/FR04.md:10` 外链 404。 
-| FR-03 可复制失败报告、只读文本复制回退、三个预演选项、关闭结算 | `src/modal.ts`、`src/batch-runner.ts` | `tests/modal.test.ts`、`tests/plugin-stage67.test.ts` | **通过**：预演弹窗显示 2 篇/本地引用 1/规则排除 2 篇等；「仅预演」只出报告不改文件；「开始执行」上传 spec.pdf 并改链删本地；12 图笔记点击取消后报告 取消 11/成功 2/失败 1，笔记保持逐链合法（部分成功项已改链、其余保留本地文件）；失败清单含 `Inbox/FR04.md:10` 外链 404。 
+| FR-03 单篇顺序、跨入口 notePath 锁、偏移替换、process/编辑器 transaction、落盘确认与冲突保护 | `src/note-transaction.ts`、`src/note-sync-service.ts`、`src/main.ts` | `tests/note-committer.test.ts`、`tests/plugin-editor.test.ts`、`tests/plugin-sync.test.ts`、`tests/plugin-integrity.test.ts`、`tests/plugin-stage67.test.ts` | **通过**：预演弹窗显示 2 篇/本地引用 1/规则排除 2 篇等；「仅预演」只出报告不改文件；「开始执行」上传 spec.pdf 并改链删本地；12 图笔记点击取消后报告 取消 11/成功 2/失败 1，笔记保持逐链合法（部分成功项已改链、其余保留本地文件）；失败清单含 `Inbox/FR04.md:10` 外链 404。
+| FR-06 关闭/trash/permanent、确认、原字节 MD5、全库剩余引用与变更检测、Markdown 永不删除 | `src/attachment-cleanup.ts`、`src/settings.ts`、`src/main.ts` | `tests/attachment-cleanup.test.ts`、`tests/settings.test.ts`、`tests/plugin-stage67.test.ts`、原有 sync/integrity 回归 | **通过**：`deleteLocalAfterUpload=false` 时 fr06a.png 保留；trash 模式移入回收站；permanent 模式弹出确认框，确认后 fr06b.png 永久删除；`.md` 未被删；共享 `Inbox/img1.png` 因其他笔记仍引用而保留。
+| FR-07 路径段 glob、嵌套标签、当前文本/YAML、同步排除检查与延迟执行复查 | `src/exclusion-rules.ts`、`src/note-sync-service.ts`、`src/main.ts`、`src/settings.ts` | `tests/exclusion-rules.test.ts`、`tests/plugin-stage67.test.ts`、`tests/batch-runner.test.ts` | **通过**：`excludedFolders=Templates, Archive/项目` 批处理预演显示规则排除 2 篇且未改；含 `#excluded-tag` 的笔记执行当前笔记命令收到「该笔记被排除规则跳过」Notice，内容与本地文件均不变。
+| FR-03 两方向只读预演、1–8 并发、主备/索引共享实际请求信号量、取消与进度 | `src/batch-runner.ts`、`src/operation-control.ts`、`src/uploader.ts`、`src/cos-client.ts`、`src/main.ts` | `tests/batch-runner.test.ts`、`tests/plugin-lifecycle.test.ts`、`tests/plugin-stage67.test.ts` | **通过**：预演弹窗显示 2 篇/本地引用 1/规则排除 2 篇等；「仅预演」只出报告不改文件；「开始执行」上传 spec.pdf 并改链删本地；12 图笔记点击取消后报告 取消 11/成功 2/失败 1，笔记保持逐链合法（部分成功项已改链、其余保留本地文件）；失败清单含 `Inbox/FR04.md:10` 外链 404。
+| FR-03 可复制失败报告、只读文本复制回退、三个预演选项、关闭结算 | `src/modal.ts`、`src/batch-runner.ts` | `tests/modal.test.ts`、`tests/plugin-stage67.test.ts` | **通过**：预演弹窗显示 2 篇/本地引用 1/规则排除 2 篇等；「仅预演」只出报告不改文件；「开始执行」上传 spec.pdf 并改链删本地；12 图笔记点击取消后报告 取消 11/成功 2/失败 1，笔记保持逐链合法（部分成功项已改链、其余保留本地文件）；失败清单含 `Inbox/FR04.md:10` 外链 404。
 
 新增源码：`attachment-resolver.ts`、`exclusion-rules.ts`、`note-transaction.ts`、`attachment-cleanup.ts`、`note-sync-service.ts`、`operation-control.ts`、`batch-runner.ts`。修改源码：`attachment-links.ts`、`main.ts`、`uploader.ts`、`cos-client.ts`、`settings.ts`、`modal.ts`。
 
@@ -135,10 +157,10 @@
 
 | 覆盖 | 实现文件 | 测试 |
 | --- | --- | --- |
-| FR-02 跨会话索引、分页 XML、权限降级、TTL/重建、在途合并、候选在线验证 | `src/dedupe-index.ts`、`src/cos-client.ts`、`src/uploader.ts`、`src/main.ts` | `tests/dedupe-index.test.ts`、`tests/uploader-pipeline.test.ts`、`tests/plugin-integrity.test.ts` | **通过**：同内容 img1.png 与 img1-copy.png 同篇上传复用同一 key `cos-test-20261216/Inbox/obsidian-cos-test-vault-515301f6-1.png`，`{counter}` 只为新上传递增（下一张为 -2）；测试前缀桶对象数=唯一资源数（4 个对象无重复）。 
-| FR-02 counter、对象/引用/唯一资源统计 | `src/uploader.ts`、`src/transfer-statistics.ts`、`src/types.ts`、`src/main.ts` | `tests/uploader.test.ts`、`tests/uploader-pipeline.test.ts`、`tests/plugin-integrity.test.ts`、原有 sync/lifecycle 回归 | **通过**：同内容 img1.png 与 img1-copy.png 同篇上传复用同一 key `cos-test-20261216/Inbox/obsidian-cos-test-vault-515301f6-1.png`，`{counter}` 只为新上传递增（下一张为 -2）；测试前缀桶对象数=唯一资源数（4 个对象无重复）。 
-| FR-09 尺寸限制、JPEG/WebP 质量、WebP 转换、文字水印、原图回退 | `src/image-pipeline.ts`、`src/uploader.ts`、`src/types.ts` | `tests/image-pipeline.test.ts`、`tests/uploader-pipeline.test.ts` | **通过（压缩/WebP/尺寸）**：400×200 PNG 上传时开启 WebP/宽 100/质量 60/水印，输出对象 `…-1.webp`，878 字节、100×50、`image/webp`；与同参数无水印对照图逐像素比对：256 像素不同、全部落在右下区域（右下象限 80 像素），左上 0 差异，确认文字水印实际绘制；失败回退原图由单测覆盖。 
-| FR-08 主备同字节上传、独立配置/凭据/去重/校验、warn/abort、主命中补备份 | `src/uploader.ts`、`src/main.ts` | `tests/uploader-pipeline.test.ts`、`tests/plugin-integrity.test.ts` | **通过**：主桶写 `image-1314357295`、备份桶 `note-1314357295` 前缀 `cos-test-backup-20261216` 出现同字节对象；备份桶无效时 warn 策略仍改主链并报告「备份警告 1」；abort 策略失败 1、原文与本地文件保留、已上传未提交资源 1。 
+| FR-02 跨会话索引、分页 XML、权限降级、TTL/重建、在途合并、候选在线验证 | `src/dedupe-index.ts`、`src/cos-client.ts`、`src/uploader.ts`、`src/main.ts` | `tests/dedupe-index.test.ts`、`tests/uploader-pipeline.test.ts`、`tests/plugin-integrity.test.ts` | **通过**：同内容 img1.png 与 img1-copy.png 同篇上传复用同一 key `cos-test-20261216/Inbox/obsidian-cos-test-vault-515301f6-1.png`，`{counter}` 只为新上传递增（下一张为 -2）；测试前缀桶对象数=唯一资源数（4 个对象无重复）。
+| FR-02 counter、对象/引用/唯一资源统计 | `src/uploader.ts`、`src/transfer-statistics.ts`、`src/types.ts`、`src/main.ts` | `tests/uploader.test.ts`、`tests/uploader-pipeline.test.ts`、`tests/plugin-integrity.test.ts`、原有 sync/lifecycle 回归 | **通过**：同内容 img1.png 与 img1-copy.png 同篇上传复用同一 key `cos-test-20261216/Inbox/obsidian-cos-test-vault-515301f6-1.png`，`{counter}` 只为新上传递增（下一张为 -2）；测试前缀桶对象数=唯一资源数（4 个对象无重复）。
+| FR-09 尺寸限制、JPEG/WebP 质量、WebP 转换、文字水印、原图回退 | `src/image-pipeline.ts`、`src/uploader.ts`、`src/types.ts` | `tests/image-pipeline.test.ts`、`tests/uploader-pipeline.test.ts` | **通过（压缩/WebP/尺寸）**：400×200 PNG 上传时开启 WebP/宽 100/质量 60/水印，输出对象 `…-1.webp`，878 字节、100×50、`image/webp`；与同参数无水印对照图逐像素比对：256 像素不同、全部落在右下区域（右下象限 80 像素），左上 0 差异，确认文字水印实际绘制；失败回退原图由单测覆盖。
+| FR-08 主备同字节上传、独立配置/凭据/去重/校验、warn/abort、主命中补备份 | `src/uploader.ts`、`src/main.ts` | `tests/uploader-pipeline.test.ts`、`tests/plugin-integrity.test.ts` | **通过**：主桶写 `image-1314357295`、备份桶 `note-1314357295` 前缀 `cos-test-backup-20261216` 出现同字节对象；备份桶无效时 warn 策略仍改主链并报告「备份警告 1」；abort 策略失败 1、原文与本地文件保留、已上传未提交资源 1。
 | 去重、备份与图片处理设置 | `src/settings.ts` | `tests/settings.test.ts` |
 
 新增源码：`dedupe-index.ts`、`image-pipeline.ts`、`transfer-statistics.ts`。修改源码：`cos-client.ts`、`uploader.ts`、`main.ts`、`settings.ts`、`types.ts`。
@@ -178,12 +200,12 @@
 | 范围 | 实现 | 对应测试 |
 | --- | --- | --- |
 | 全部新增设置类型与默认值、旧扁平数据迁移、范围/枚举校验 | `src/types.ts`、`src/settings-store.ts`、`src/main.ts` | `tests/settings-store.test.ts`、`tests/plugin-lifecycle.test.ts` |
-| FR-10 主/独立备份密钥加密，会话解锁、锁定、修改/清除密码、密文更新 | `src/secret-crypto.ts`、`src/credential-vault.ts`（另导出 `SecretStore` 别名）、`src/modal.ts`、`src/settings.ts`、`src/main.ts` | `tests/credential-vault.test.ts`、`tests/settings-store.test.ts`、`tests/modal.test.ts`、`tests/settings.test.ts`、`tests/plugin-lifecycle.test.ts` | **通过**：设置界面将自定义域名改为 `https://cos.ap-beijing.myqcloud.com` 被拒绝（data.json 保持原桶域名不变）；直接置入设置后上传自动降级为桶域名且链接 200（单测覆盖路径/CDN 授权）；主密码加密实测后 `data.json` 中 `secretKey=""`、密钥为 AES-GCM 密文、无明文；锁定状态上传弹解锁框，错误密码提示失败且不改链不删文件，正确密码解锁后上传成功。 
-| FR-10 origin 校验、运行时回落、CDN 显式授权、无网络预览、配置 URL 身份识别 | `src/domain-policy.ts`、`src/settings.ts`、`src/uploader.ts` | `tests/domain-policy.test.ts`、`tests/settings.test.ts`、`tests/uploader.test.ts` | **通过**：设置界面将自定义域名改为 `https://cos.ap-beijing.myqcloud.com` 被拒绝（data.json 保持原桶域名不变）；直接置入设置后上传自动降级为桶域名且链接 200（单测覆盖路径/CDN 授权）；主密码加密实测后 `data.json` 中 `secretKey=""`、密钥为 AES-GCM 密文、无明文；锁定状态上传弹解锁框，错误密码提示失败且不改链不删文件，正确密码解锁后上传成功。 
-| FR-05 folder/vault/hash/hash8、旧变量、路径净化、UTF-8 key 上限、Markdown 编码/alt 转义、冲突禁止覆盖 | `src/naming.ts`、`src/uploader.ts`、`src/attachment-links.ts`、`src/utils.ts` | `tests/naming.test.ts`、`tests/domain-policy.test.ts`、`tests/uploader.test.ts`、`tests/attachment-links.test.ts` | **通过**：模板 `{folder}/{vault}-{hash8}-{counter}` 实测生成 `cos-test-20261216/Inbox/obsidian-cos-test-vault-515301f6-1.png`；中文/全角括号/嵌套目录 Markdown 路径可上传并正确回写；路径净化由单测覆盖。 
+| FR-10 主/独立备份密钥加密，会话解锁、锁定、修改/清除密码、密文更新 | `src/secret-crypto.ts`、`src/credential-vault.ts`（另导出 `SecretStore` 别名）、`src/modal.ts`、`src/settings.ts`、`src/main.ts` | `tests/credential-vault.test.ts`、`tests/settings-store.test.ts`、`tests/modal.test.ts`、`tests/settings.test.ts`、`tests/plugin-lifecycle.test.ts` | **通过**：设置界面将自定义域名改为 `https://cos.ap-beijing.myqcloud.com` 被拒绝（data.json 保持原桶域名不变）；直接置入设置后上传自动降级为桶域名且链接 200（单测覆盖路径/CDN 授权）；主密码加密实测后 `data.json` 中 `secretKey=""`、密钥为 AES-GCM 密文、无明文；锁定状态上传弹解锁框，错误密码提示失败且不改链不删文件，正确密码解锁后上传成功。
+| FR-10 origin 校验、运行时回落、CDN 显式授权、无网络预览、配置 URL 身份识别 | `src/domain-policy.ts`、`src/settings.ts`、`src/uploader.ts` | `tests/domain-policy.test.ts`、`tests/settings.test.ts`、`tests/uploader.test.ts` | **通过**：设置界面将自定义域名改为 `https://cos.ap-beijing.myqcloud.com` 被拒绝（data.json 保持原桶域名不变）；直接置入设置后上传自动降级为桶域名且链接 200（单测覆盖路径/CDN 授权）；主密码加密实测后 `data.json` 中 `secretKey=""`、密钥为 AES-GCM 密文、无明文；锁定状态上传弹解锁框，错误密码提示失败且不改链不删文件，正确密码解锁后上传成功。
+| FR-05 folder/vault/hash/hash8、旧变量、路径净化、UTF-8 key 上限、Markdown 编码/alt 转义、冲突禁止覆盖 | `src/naming.ts`、`src/uploader.ts`、`src/attachment-links.ts`、`src/utils.ts` | `tests/naming.test.ts`、`tests/domain-policy.test.ts`、`tests/uploader.test.ts`、`tests/attachment-links.test.ts` | **通过**：模板 `{folder}/{vault}-{hash8}-{counter}` 实测生成 `cos-test-20261216/Inbox/obsidian-cos-test-vault-515301f6-1.png`；中文/全角括号/嵌套目录 Markdown 路径可上传并正确回写；路径净化由单测覆盖。
 | 浏览器增量 MD5、取消检查、ETag 和摘要转换 | `src/hash.ts`、`src/spark-md5.d.ts`、`package.json`、`pnpm-lock.yaml` | `tests/hash.test.ts` |
 | 方法签名、规范桶域名传输、响应头归一化、分项列举权限、错误脱敏 | `src/cos-client.ts`、`src/uploader.ts` | `tests/cos-client.test.ts`、`tests/uploader.test.ts` |
-| FR-01 上传 HEAD/必要完整 GET、下载长度/摘要验证、结构化成功结果、失败不改链/删本地 | `src/object-verifier.ts`、`src/uploader.ts`、`src/types.ts`、`src/main.ts` | `tests/object-verifier.test.ts`、`tests/uploader.test.ts`、`tests/plugin-integrity.test.ts`、`tests/plugin-sync.test.ts` | **通过（Mac 真实测试库）**：实际上传 PNG/PDF 后逐个 GET 200，ETag 与本地 MD5 一致（如 515301f6…）；失败路径（长度/MD5/网络）由 631 测试覆盖；失败不改链/不删本地由单测覆盖。 
+| FR-01 上传 HEAD/必要完整 GET、下载长度/摘要验证、结构化成功结果、失败不改链/删本地 | `src/object-verifier.ts`、`src/uploader.ts`、`src/types.ts`、`src/main.ts` | `tests/object-verifier.test.ts`、`tests/uploader.test.ts`、`tests/plugin-integrity.test.ts`、`tests/plugin-sync.test.ts` | **通过（Mac 真实测试库）**：实际上传 PNG/PDF 后逐个 GET 200，ETag 与本地 MD5 一致（如 515301f6…）；失败路径（长度/MD5/网络）由 631 测试覆盖；失败不改链/不删本地由单测覆盖。
 
 ## 已落实的边界
 

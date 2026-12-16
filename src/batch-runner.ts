@@ -43,7 +43,7 @@ export class BatchRunner {
 					if (direction === 'download') plan.cosReferences++;
 					else if (link.isExternal) plan.externalReferences++;
 					else plan.localReferences++;
-					const file = link.isExternal ? null : resolveLocalAttachment(this.app, link.path, note);
+					const file = link.isExternal ? null : resolveLocalAttachment(this.app, link.path, note, link.syntax);
 					const id = file?.path ?? (link.isExternal ? link.path.split('?')[0] : `${note.path}:${link.path}`);
 					if (unique.has(id)) continue;
 					unique.add(id);

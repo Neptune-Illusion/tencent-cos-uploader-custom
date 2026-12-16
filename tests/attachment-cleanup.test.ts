@@ -83,7 +83,8 @@ describe('directory identity and ambiguity', () => {
 	it('无目录单文件名回退必须唯一；编码一次且锚点正确', () => {
 		const env = syncEnv(); expect(resolveLocalAttachment(env.app as unknown as App, 'pic.png', env.note)).toBe(env.pic);
 		env.files.push(makeFile('other/pic.png')); expect(resolveLocalAttachment(env.app as unknown as App, 'pic.png', env.note)).toBeNull();
-		const special = makeFile('assets/a%20b#1.png'); env.files.push(special);
+		// Obsidian Markdown 元数据按 decodeURI 解码，保留 %23 的字面值。
+		const special = makeFile('assets/a%20b%231.png'); env.files.push(special);
 		expect(resolveLocalAttachment(env.app as unknown as App, 'assets/a%2520b%231.png#anchor', env.note)).toBe(special);
 	});
 });

@@ -566,7 +566,7 @@ export default class TencentCosPlugin extends Plugin {
 	private isUploadableAttachment(file: TFile): boolean { return isUploadableAttachment(file, this.settings); }
 
 	/** 将笔记中的链接路径解析为库内文件 */
-	private findAttachmentFile(linkPath: string, source: TFile): TFile | null { return resolveLocalAttachment(this.app, linkPath, source); }
+	private findAttachmentFile(linkPath: string, source: TFile, syntax?: 'wiki' | 'markdown'): TFile | null { return resolveLocalAttachment(this.app, linkPath, source, syntax); }
 	private notifyCleanup(result: NoteResult): void {
 		for (const failure of result.failures.filter(x => x.stage === 'delete')) new Notice(`${failure.raw}: ${failure.reason}`);
 	}
@@ -635,7 +635,7 @@ export default class TencentCosPlugin extends Plugin {
 			const link = extractAttachmentLinks(content).find(
 				(candidate) =>
 					!candidate.isExternal &&
-					this.findAttachmentFile(candidate.path, note)?.path ===
+					this.findAttachmentFile(candidate.path, note, candidate.syntax)?.path ===
 					file.path,
 			);
 

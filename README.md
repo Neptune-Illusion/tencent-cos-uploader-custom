@@ -1,6 +1,6 @@
 # Tencent Cloud COS Uploader (Custom)
 
-自用增强版 **1.2.0**，基于 [obsidian-link/tencent-cos-uploader](https://github.com/obsidian-link/tencent-cos-uploader)（MIT）。独立插件 id：`tencent-cos-uploader-custom`，最低 Obsidian **1.6.6**，支持桌面与移动端。真实 COS、Electron/iOS/Android 验收状态见 [实施记录](docs/IMPLEMENTATION.md)，待 Hermes 填写；自动化测试不代替真机验收。
+自用增强版 **1.2.0**，基于 [obsidian-link/tencent-cos-uploader](https://github.com/obsidian-link/tencent-cos-uploader)（MIT）。独立插件 id：`tencent-cos-uploader-custom`，最低 Obsidian **1.6.6**，保留桌面与移动端运行兼容性（`isDesktopOnly=false`）。已在 **macOS Obsidian 1.15.1 真实测试库**完成已记录的上传校验、去重、图片处理、加密、批量与取消、链接体检和删除保护实测，结果见 [实施记录](docs/IMPLEMENTATION.md)。本次发布验收仅限该 Mac 测试库；**iOS/Android 真机范围外、未验证**，不作为本次发布门槛。
 
 ## 安装与迁移
 
@@ -85,11 +85,11 @@ pnpm exec tsc --noEmit --skipLibCheck
 pnpm exec eslint src tests
 ```
 
-`pnpm build` 会生成/覆盖 `main.js`，由 Hermes 在交付阶段运行并部署到独立测试库。实现阶段不手改构建产物、不安装新依赖、不访问真实库或 COS。Hermes 需在库备份后验证真实分页/403/签名/权限、取消与剪贴板、图片处理、移动端、笔记保存和删除策略，并将结果填入 [IMPLEMENTATION.md](docs/IMPLEMENTATION.md)。
+`pnpm build` 会生成/覆盖 `main.js`，由 Hermes 在交付阶段运行并部署到独立测试库。实现阶段不手改构建产物、不安装新依赖、不访问真实库或 COS。已记录的 Mac 测试库实测与自动化覆盖范围见 [IMPLEMENTATION.md](docs/IMPLEMENTATION.md)；多页/403 等部分异常路径只有模拟覆盖，最低 Obsidian 版本、真实大库规模仍未验证。本轮 B1/B3 新增边界已补自动化回归与本机 Obsidian 原始解析器离线验证，尚未重新部署到真实库复测；离线验证不等于编辑器与文件系统验收。iOS/Android 真机验收属于本次范围外，不影响既有全局限流/内存预算实现。
 
 ## English
 
-Custom fork v1.2.0 for Obsidian 1.6.6+, desktop and mobile. It adds verified transfers, persistent MD5 deduplication, cancellable batch previews/reports, exclusions, backup uploads, image processing and encrypted SecretKey storage. `upload-current-note-images-to-cos` handles only local images in the active Markdown note. `check-cos-links` checks original vault URLs without changing notes or cloud objects, with optional fully paginated orphan reporting. Separate plugin ID: `tencent-cos-uploader-custom`. Real-device acceptance and deployment are tracked in [IMPLEMENTATION.md](docs/IMPLEMENTATION.md).
+Custom fork v1.2.0 for Obsidian 1.6.6+, desktop and mobile. It adds verified transfers, persistent MD5 deduplication, cancellable batch previews/reports, exclusions, backup uploads, image processing and encrypted SecretKey storage. `upload-current-note-images-to-cos` handles only local images in the active Markdown note. `check-cos-links` checks original vault URLs without changing notes or cloud objects, with optional fully paginated orphan reporting. Separate plugin ID: `tencent-cos-uploader-custom`. Release acceptance is limited to the real macOS Obsidian test vault; iOS/Android devices are out of scope and unverified. Acceptance and deployment are tracked in [IMPLEMENTATION.md](docs/IMPLEMENTATION.md).
 
 ## 许可
 

@@ -20,6 +20,13 @@ beforeEach(() => { Notice.reset(); Setting.instances = []; vi.spyOn(console, 'er
 
 const protectedTexts = [
 	'[![pic](assets/pic.png)](https://example.com)',
+	'[![pic](assets/pic\\.png)](https://example.com)',
+	'[![pic](assets/pic&#46;png)](https://example.com)',
+	'![pic](<assets/pic&#x2e;png>)',
+	'![pic][shared]\n[shared]: assets/pic\\.png',
+	'![shared][]\n[shared]: <assets/pic&#46;png> "title"',
+	'![pic](assets/pic&unknown;png)',
+	'![pic](assets/pic&#x110000;png)',
 	'![pic][shared]\n[shared]: assets/pic.png',
 	'![shared][]\n[shared]: <assets/pic.png> "title"',
 	'![shared]\n[shared]: assets/pic.png',
@@ -35,10 +42,27 @@ describe('B1 conservative attachment protection', () => {
 			const env = syncEnv({ deleteLocalAfterUpload: true, deleteMode, excludedFolders: 'Archive' });
 			const other = makeFile('Archive/other.md'); env.files.push(other); env.contents.set(other, text);
 			if (unsaved) { editableView(env, other, text); env.contents.set(other, 'old disk text'); }
+			Object.assign(env.app.metadataCache, { resolvedLinks: {} });
 			const result = await env.service.run(env.note, { permanentConfirmed: true });
 			expect(result.uploadedCount).toBe(1); expect(result.failures.some(f => f.stage === 'delete')).toBe(true);
 			expect(env.app.fileManager.trashFile).not.toHaveBeenCalled(); expect(env.app.vault.delete).not.toHaveBeenCalled();
 		}
+	});
+	it.each(['assets/pic\\.png', 'assets/pic&#46;png', 'assets/pic&#x2e;png', 'assets/pic&unknown;png'])('下载提交冲突，未保存的 %s 引用与滞后元数据仍保护暂存文件', async destination => {
+		const env = syncEnv(); env.contents.set(env.note, '![pic](https://cos/pic.png)');
+		const other = makeFile('Archive/other.md');
+		const view = editableView(env, other, 'old disk');
+		Object.assign(env.app.metadataCache, { resolvedLinks: {} });
+		// 暂存目标为另一个路径，不能依赖同名兜底。
+		env.app.fileManager.getAvailablePathForAttachment.mockResolvedValue('staged/pic.png');
+		const create = env.app.vault.createBinary.getMockImplementation()!;
+		env.app.vault.createBinary.mockImplementation(async (...args) => {
+			const file = await create(...args); env.contents.set(env.note, 'user changed');
+			view.editor.setValue(`[![pic](${destination.replace('assets/', 'staged/')})](https://example.com)`); return file;
+		});
+		try { await env.service.run(env.note, { direction: 'download' }); throw new Error('expected conflict'); }
+		catch (error) { if (!(error instanceof NoteCommitError)) throw error; expect(error.result.failures.some(f => f.code === 'STAGED_RETAINED')).toBe(true); }
+		expect(env.app.fileManager.trashFile).not.toHaveBeenCalled(); expect(env.app.vault.delete).not.toHaveBeenCalled();
 	});
 	it.each(protectedTexts)('暂存下载发生提交冲突时保留被保护的附件：%s', async text => {
 		const env = syncEnv(); env.contents.set(env.note, '![pic](https://cos/pic.png)');
@@ -46,7 +70,7 @@ describe('B1 conservative attachment protection', () => {
 		const create = env.app.vault.createBinary.getMockImplementation()!;
 		env.app.vault.createBinary.mockImplementation(async (...args) => {
 			const file = await create(...args); env.contents.set(env.note, 'user changed');
-			env.contents.set(makeFile('Archive/other.md'), text.replaceAll('assets/pic.png', file.path)); return file;
+			env.contents.set(makeFile('Archive/other.md'), text.replaceAll('assets/pic', file.path.slice(0, -4))); return file;
 		});
 		try { await env.service.run(env.note, { direction: 'download' }); throw new Error('expected conflict'); }
 		catch (error) { if (!(error instanceof NoteCommitError)) throw error; expect(error.result.failures.some(f => f.code === 'STAGED_RETAINED')).toBe(true); }
@@ -138,8 +162,8 @@ describe('B2 refresh uses shared note transaction', () => {
 });
 
 describe('B3 downloaded link round trip', () => {
-	it.each(['png', 'pdf'])('%s 完整下载→提交→解析到同一 TFile，编码一次并区分同名路径', async extension => {
-		for (const filename of ['report final', 'report)final', 'report(final', 'report%20final', 'report#part', 'report[1]|?']) {
+	it.each(['png', 'pdf'])('%s 完整下载→提交→按 Obsidian 解析边界定位同一文件', async extension => {
+		for (const filename of ['report final', '图片', 'report)final', 'report(final', 'report%20final', 'report%final', 'report%25final', 'report+part', 'report&amp;part', 'report&period;part', 'report,part;=@$', ...(extension === 'pdf' ? ['report[1]|?'] : [])]) {
 			const env = syncEnv(); env.contents.set(env.note, `[资源](https://cos/${encodeURIComponent(filename).replaceAll(')', '%29').replaceAll('(', '%28')}.${extension})`);
 			const path = `My attachments/子目录/${filename}.${extension}`; env.app.fileManager.getAvailablePathForAttachment.mockResolvedValue(path);
 			env.files.push(makeFile(`elsewhere/${filename}.${extension}`));
@@ -147,9 +171,35 @@ describe('B3 downloaded link round trip', () => {
 			const result = await env.service.run(env.note, { direction: 'download' }); expect(result.downloadedCount).toBe(1);
 			const parsed = extractAttachmentLinks(env.contents.get(env.note)!); expect(parsed).toHaveLength(1);
 			const saved = env.files.find(file => file.path === path)!; expect(saved).toBeDefined();
-			expect(resolveLocalAttachment(env.app as unknown as App, parsed[0].path, env.note)).toBe(saved);
-			expect(decodeURIComponent(parsed[0].path)).toBe(path);
+			// 独立于插件 resolver 的解析边界：Obsidian wiki 保留百分号字面值，
+			// Markdown destination 解实体后按 decodeURI 解码。先检查原始提交语法，再精确查库路径。
+			const committed = env.contents.get(env.note)!;
+			const target = extension === 'png'
+				? /^!\[\[([^|]+)\]\]$/.exec(committed)![1]
+				: decodeURI(/^\[资源\]\(([^)]+)\)$/.exec(committed)![1].replace(/&amp;/g, '&'));
+			expect(target).toBe(path); expect(env.app.vault.getAbstractFileByPath(target)).toBe(saved);
+			expect(resolveLocalAttachment(env.app as unknown as App, parsed[0].path, env.note, parsed[0].syntax)).toBe(saved);
 		}
+	});
+	it.each(['png', 'pdf'])('%s 创建前净化 #，而不是通过编码隐藏锚点', async extension => {
+		const env = syncEnv(); env.contents.set(env.note, `![pic](https://cos/report%23part.${extension})`);
+		env.app.fileManager.getAvailablePathForAttachment.mockImplementation(async name => `My attachments/${name}`);
+		expect(await env.service.run(env.note, { direction: 'download' })).toMatchObject({ downloadedCount: 1, failedCount: 0 });
+		expect(env.app.vault.createBinary.mock.calls[0][0]).toBe(`My attachments/report-part.${extension}`);
+	});
+	it.each(['pic#part.png', '图[1].png', 'pic^block.png', 'pic|alias.png'])('创建图片前净化 wiki 分隔符：%s', async filename => {
+		const env = syncEnv(); env.contents.set(env.note, `![pic](https://cos/${encodeURIComponent(filename)})`);
+		env.app.fileManager.getAvailablePathForAttachment.mockImplementation(async name => `My attachments/${name}`);
+		const result = await env.service.run(env.note, { direction: 'download' });
+		expect(result).toMatchObject({ downloadedCount: 1, failedCount: 0 });
+		const path = env.app.vault.createBinary.mock.calls[0][0];
+		expect(path).not.toMatch(/[#[\]|^]/); expect(env.contents.get(env.note)).toBe(`![[${path}]]`);
+	});
+	it.each(['images#section/pic.png', 'images[1]/pic.png', 'images|alias/pic.png', 'images\n/pic.png', 'images^block/pic.png'])('目录无法安全表达时创建前失败并保留原文：%s', async path => {
+		const env = syncEnv(), original = '![pic](https://cos/pic.png)'; env.contents.set(env.note, original);
+		env.app.fileManager.getAvailablePathForAttachment.mockResolvedValue(path);
+		expect(await env.service.run(env.note, { direction: 'download' })).toMatchObject({ downloadedCount: 0, failedCount: 1 });
+		expect(env.app.vault.createBinary).not.toHaveBeenCalled(); expect(env.marked.size).toBe(0); expect(env.contents.get(env.note)).toBe(original);
 	});
 });
 

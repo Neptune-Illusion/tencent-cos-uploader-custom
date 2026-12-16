@@ -182,6 +182,10 @@ describe('B1 complete reference coverage before orphan publication', () => {
 	});
 	it.each([
 		`[${link('assets/pic.png')}](https://example.com)`,
+		`[${link('assets/pic\\.png')}](https://example.com)`,
+		link('assets/pic&#46;png'),
+		link('assets/pic&#x2E;png'),
+		`![pic][shared]\n[shared]: ${origin}/assets/pic&#46;png`,
 		`![pic][shared]\n[shared]: ${origin}/assets/pic.png`,
 		`![shared][]\n[shared]: <${origin}/assets/pic.png>`,
 		`![shared]\n[shared]: ${origin}/assets/pic.png`,
@@ -191,9 +195,16 @@ describe('B1 complete reference coverage before orphan publication', () => {
 		await env.checker.findOrphans(report, { listObjectsPage: vi.fn(async () => page([{ key: 'assets/pic.png', size: 5 }, { key: 'unused.png', size: 7 }])) });
 		expect(report.orphans).toMatchObject({ state: 'complete', objects: [{ key: 'unused.png', size: 7 }] });
 	});
-	it.each(['![pic][unknown]', `<img src="${origin}/assets/pic.png">`, `![broken](${origin}/assets/pic.png`])('无法证明完整的语法不发布确定清单：%s', async text => {
+	it.each(['![pic][unknown]', `<img src="${origin}/assets/pic.png">`, `![broken](${origin}/assets/pic.png`, link('assets/pic&unknown;png'), link('assets/pic&#x110000;png'), link('assets/pic&#0;png')])('无法证明完整的语法不发布确定清单：%s', async text => {
 		const env = setup(text), report = await env.checker.scan(), list = vi.fn(async () => page([{ key: 'assets/pic.png', size: 5 }]));
 		expect(report.scanComplete).toBe(false); await env.checker.findOrphans(report, { listObjectsPage: list });
 		expect(list).not.toHaveBeenCalled(); expect(report.orphans.state).toBe('incomplete'); expect(report.orphans.objects).toEqual([]);
+	});
+	it.each(['assets/pic\\.png', 'assets/pic&#46;png', 'assets/pic&#x2e;png'])('未保存的 %s 引用与滞后元数据组合不发布确定清单', async destination => {
+		const env = setup('old disk'); editableView(env, env.note, link(destination)); env.contents.set(env.note, 'old disk');
+		Object.assign(env.app.metadataCache, { resolvedLinks: {} });
+		const report = await env.checker.scan(), list = vi.fn(async () => page([{ key: 'assets/pic.png', size: 5 }]));
+		expect(report.scanComplete).toBe(false); await env.checker.findOrphans(report, { listObjectsPage: list });
+		expect(list).not.toHaveBeenCalled(); expect(report.orphans).toMatchObject({ state: 'incomplete', objects: [] });
 	});
 });

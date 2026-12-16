@@ -1,5 +1,5 @@
 import { requestUrl, type App, type TFile } from 'obsidian';
-import { extractAttachmentLinks, buildLocalAttachmentLink, buildRemoteAttachmentLink, type PositionedAttachmentLink, type Replacement } from './attachment-links';
+import { extractAttachmentLinks, assertLocalAttachmentPath, buildLocalAttachmentLink, buildRemoteAttachmentLink, type PositionedAttachmentLink, type Replacement } from './attachment-links';
 import { classifyAttachment, isUploadableAttachment, resolveLocalAttachment } from './attachment-resolver';
 import { AttachmentCleanup, type CleanupCandidate } from './attachment-cleanup';
 import { shouldExcludeNote } from './exclusion-rules';
@@ -9,7 +9,7 @@ import type { CancelToken, RequestLimiter } from './operation-control';
 import { TransferStatistics } from './transfer-statistics';
 import type { NoteContext, TencentCosSettings, TransferFailure, UploadResult } from './types';
 import type { TencentCosUploader } from './uploader';
-import { extensionForMimeType, filenameFromUrl, getErrorMessage, getMimeType, hasFileExtension, sanitizeFileName } from './utils';
+import { extensionForMimeType, filenameFromUrl, getErrorMessage, getMimeType, hasFileExtension, isImageExtension, sanitizeFileName } from './utils';
 
 export type Direction = 'upload' | 'download';
 export interface NoteRunOptions {
@@ -46,10 +46,11 @@ export class NoteSyncService {
 	}
 	eligible(note: TFile, text: string, options: NoteRunOptions): PositionedAttachmentLink[] {
 		return extractAttachmentLinks(text).filter(link => {
+			if (link.destinationComplete === false) return false;
 			if (options.range && (link.start < options.range.start || link.end > options.range.end)) return false;
 			if (options.direction === 'download') return link.isExternal && this.uploader.isCosUrl(link.path);
 			if (link.isExternal) return !!options.includeExternalImages && link.isImage && !this.uploader.isCosUrl(link.path);
-			const file = resolveLocalAttachment(this.app, link.path, note);
+			const file = resolveLocalAttachment(this.app, link.path, note, link.syntax);
 			if (file) return isUploadableAttachment(file, this.settings) && (!options.sourcePath || file.path === options.sourcePath) && (options.mode !== 'images-only' || classifyAttachment(file) === 'image');
 			// Missing attachment paths are reported, rather than silently declaring a clean run.
 			const extension = link.path.split('#')[0].split('.').pop() ?? '';
@@ -94,7 +95,11 @@ export class NoteSyncService {
 						let saved = downloaded.get(key);
 						if (!saved) {
 							const data = await this.uploader.downloadObject(key, { requestLimiter: options.limiter });
-							const path = await this.app.fileManager.getAvailablePathForAttachment(sanitizeFileName(filenameFromUrl(link.path)), note.path);
+							// 对 wiki 分隔符先净化文件名；附件目录若仍无法表达，在创建前拒绝。
+							const original = sanitizeFileName(filenameFromUrl(link.path)).replace(/#/g, '-');
+							const filename = isImageExtension(original.split('.').pop() ?? '') ? original.replace(/[[\]^]/g, '-') : original;
+							const path = await this.app.fileManager.getAvailablePathForAttachment(filename, note.path);
+							assertLocalAttachmentPath({ extension: path.split('.').pop() ?? '' }, path);
 							if (this.app.vault.getAbstractFileByPath(path)) throw new Error('附件路径已存在，拒绝覆盖');
 							this.active(); this.markDownload(path);
 							saved = await this.app.vault.createBinary(path, data.bytes);
@@ -103,7 +108,7 @@ export class NoteSyncService {
 						// 使用完整库内路径，避免同名文件及 fileToLinktext 缩短路径后的歧义。
 						replacement = buildLocalAttachmentLink(link, saved, saved.path);
 					} else {
-						const file = link.isExternal ? null : resolveLocalAttachment(this.app, link.path, note);
+						const file = link.isExternal ? null : resolveLocalAttachment(this.app, link.path, note, link.syntax);
 						if (!link.isExternal && !file) throw new Error('无法唯一解析本地附件');
 						const identity = file?.path ?? link.path; resource = identity;
 						const failed = resourceFailures.get(resource); if (failed) { stage = failed.stage; throw failed.error; }

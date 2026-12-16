@@ -10,13 +10,18 @@ function normalizeLocalPath(value: string): string | null {
 	}
 	return parts.join('/');
 }
-export function localAttachmentPath(value: string): string | null {
-	try { return normalizeLocalPath(decodeURIComponent(value.split('#')[0]).replace(/\\/g, '/')); }
+function decodeLocalPath(value: string, syntax: 'wiki' | 'markdown'): string {
+	const path = syntax === 'wiki' ? value : decodeURI(value);
+	// 与 Obsidian 元数据中的本地 linkpath 规范化一致，百分号只解一层。
+	return path.replace(/\u00a0/g, ' ').trim().normalize('NFC').split('#')[0].replace(/\\/g, '/');
+}
+export function localAttachmentPath(value: string, syntax: 'wiki' | 'markdown' = 'markdown'): string | null {
+	try { return normalizeLocalPath(decodeLocalPath(value, syntax)); }
 	catch { return null; }
 }
-export function resolveLocalAttachment(app: App, linkPath: string, source: TFile): TFile | null {
+export function resolveLocalAttachment(app: App, linkPath: string, source: TFile, syntax: 'wiki' | 'markdown' = 'markdown'): TFile | null {
 	let decoded: string;
-	try { decoded = decodeURIComponent(linkPath.split('#')[0]).replace(/\\/g, '/'); } catch { return null; }
+	try { decoded = decodeLocalPath(linkPath, syntax); } catch { return null; }
 	const path = normalizeLocalPath(decoded);
 	const parent = source.parent?.path === '/' ? '' : source.parent?.path ?? '';
 	const relative = normalizeLocalPath([parent, decoded].filter(Boolean).join('/'));
