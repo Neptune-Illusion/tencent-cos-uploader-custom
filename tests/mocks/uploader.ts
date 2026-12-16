@@ -21,6 +21,7 @@ export class TencentCosUploader {
 		TencentCosUploader.connectionGate = null;
 	}
 
+	snapshot(): TencentCosUploader { return this; }
 	uploadFile = vi.fn((file: File, _note?: unknown, options?: UploadOptions) => {
 		options?.onPut?.('primary');
 		return Promise.resolve({

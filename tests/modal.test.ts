@@ -86,3 +86,29 @@ describe('confirmOperation', () => {
 		await expect(result).resolves.toBe(true);
 	});
 });
+
+describe('FR-03 batch modals', () => {
+	it.each(['开始执行', '仅预演', '取消'])('%s 只结算一次，关闭不覆盖选项', async label => {
+		const { previewBatch } = await import('../src/modal'); const result = previewBatch(app, '预演信息');
+		ButtonComponent.instances.find(button => button.text === label)?.clickHandler?.(); Modal.lastInstance?.close();
+		await expect(result).resolves.toBe(label === '开始执行' ? 'start' : label === '仅预演' ? 'preview' : 'cancel');
+	});
+	it('关闭预演视为取消；关闭进度取消任务，finish 不取消', async () => {
+		const { previewBatch, BatchProgressModal } = await import('../src/modal'); const result = previewBatch(app, 'text'); Modal.lastInstance?.close(); await expect(result).resolves.toBe('cancel');
+		let cancelled = 0; const progress = new BatchProgressModal(app, () => { cancelled++; }); progress.open(); progress.update('正在执行'); progress.finish(); expect(cancelled).toBe(0);
+		const other = new BatchProgressModal(app, () => { cancelled++; }); other.open(); other.close(); expect(cancelled).toBe(1);
+	});
+	it('复制使用浏览器 API；失败提供可选只读文本', async () => {
+		const { showBatchReport } = await import('../src/modal'); const { vi } = await import('vitest');
+		const writeText = vi.fn<(text: string) => Promise<void>>().mockResolvedValue(undefined);
+		vi.stubGlobal('navigator', { clipboard: { writeText } });
+		try {
+			showBatchReport(app, '失败\n笔记:1');
+			await ButtonComponent.instances.find(button => button.text === '复制报告')?.clickHandler?.(); expect(writeText).toHaveBeenCalledWith('失败\n笔记:1');
+			writeText.mockRejectedValueOnce(new Error('denied')); const select = vi.fn(), focus = vi.fn(); const area = { value: '', readOnly: false, rows: 0, focus, select };
+			const { BatchReportModal } = await import('../src/modal'); const modal = new BatchReportModal(app, 'manual');
+			vi.spyOn(modal.contentEl, 'createEl').mockReturnValue(area as never); modal.open(); await ButtonComponent.instances.at(-1)?.clickHandler?.();
+			expect(area.readOnly).toBe(true); expect(area.value).toBe('manual'); expect(select).toHaveBeenCalled();
+		} finally { vi.unstubAllGlobals(); }
+	});
+});

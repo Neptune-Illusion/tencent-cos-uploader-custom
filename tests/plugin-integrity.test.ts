@@ -22,7 +22,7 @@ describe('FR-01 real uploader → note boundary', () => {
 		env.plugin.uploader = new TencentCosUploader(env.plugin.settings, { request });
 		env.contents.set(note, source);
 		env.app.metadataCache.getFirstLinkpathDest.mockReturnValue(image);
-		env.app.vault.readBinary.mockResolvedValue(bytes);
+		env.app.vault.readBinary.mockResolvedValue(bytes); env.app.vault.getFiles.mockReturnValue([note, image]);
 		return env;
 	}
 	it('默认校验 PUT→HEAD→改链→删除按顺序执行', async () => {
@@ -92,7 +92,7 @@ describe('FR-02/08 笔记提交、删除与统计边界', () => {
 		const request = server.request.getMockImplementation()!;
 		server.request.mockImplementation(async (params) => params.url.includes('backup-125') && params.method === 'PUT' ? { status: 500, headers: {}, bytes: new ArrayBuffer(0) } : request(params));
 		env.plugin.uploader = new TencentCosUploader(env.plugin.settings, { request: server.request });
-		env.contents.set(note, source); env.app.metadataCache.getFirstLinkpathDest.mockReturnValue(image); env.app.vault.readBinary.mockResolvedValue(bytes);
+		env.contents.set(note, source); env.app.metadataCache.getFirstLinkpathDest.mockReturnValue(image); env.app.vault.readBinary.mockResolvedValue(bytes); env.app.vault.getFiles.mockReturnValue([note, image]);
 		return { env, server };
 	}
 	it('warn 主链接落盘后允许删除，失败备份独立计入警告', async () => {

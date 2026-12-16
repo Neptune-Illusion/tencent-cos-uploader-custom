@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Notice, Platform } from './mocks/obsidian';
-import { confirmOperation, requestMasterPassword } from '../src/modal';
+import { confirmOperation, requestMasterPassword, showBatchReport } from '../src/modal';
 import { encryptSecret } from '../src/secret-crypto';
 import { DEFAULT_SETTINGS } from '../src/types';
 import {
@@ -219,7 +219,7 @@ describe('命令：批量同步', () => {
 		expect(confirmOperation).not.toHaveBeenCalled();
 	});
 
-	it('用户取消确认：不扫描任何笔记', async () => {
+	it('预演后取消：只扫描，不执行传输或写入', async () => {
 		const { plugin, pluginMocks, app, useFakeUploader } = createEnv(CONFIGURED);
 		await plugin.onload();
 		useFakeUploader();
@@ -227,7 +227,9 @@ describe('命令：批量同步', () => {
 
 		await commandCallback(pluginMocks.addCommand, COMMAND_ID)();
 
-		expect(app.vault.getMarkdownFiles).not.toHaveBeenCalled();
+		expect(app.vault.getMarkdownFiles).toHaveBeenCalledTimes(1);
+		expect(app.vault.modify).not.toHaveBeenCalled();
+		expect(app.vault.createBinary).not.toHaveBeenCalled();
 	});
 
 	it('确认后逐篇处理，并跳过 -backup.md 备份笔记', async () => {
@@ -242,10 +244,9 @@ describe('命令：批量同步', () => {
 
 		await commandCallback(pluginMocks.addCommand, COMMAND_ID)();
 
-		expect(app.vault.read.mock.calls.map((c) => c[0])).toEqual([a, b]);
+		expect(app.vault.read.mock.calls.map((c) => c[0])).toEqual([a, b, a, b]);
 		expect(Notice.messages).toEqual([
-			'开始批量同步 2 篇笔记中的附件…',
-			'批量附件同步完成：成功改链 0 个引用，主桶新建 0 个对象，复用 0 个资源（0 个引用），备份警告 0 个引用',
+			'批量附件同步完成：成功改链 0，失败 0，取消 0',
 		]);
 	});
 
@@ -262,8 +263,8 @@ describe('命令：批量同步', () => {
 
 		await commandCallback(pluginMocks.addCommand, COMMAND_ID)();
 
-		expect(app.vault.read).toHaveBeenCalledTimes(2);
-		expect(Notice.messages.at(-1)).toBe('批量附件同步完成：成功改链 0 个引用，主桶新建 0 个对象，复用 0 个资源（0 个引用），备份警告 0 个引用，1 篇笔记处理失败');
+		expect(app.vault.read).toHaveBeenCalledTimes(3);
+		expect(showBatchReport).toHaveBeenLastCalledWith(expect.anything(), expect.stringContaining('disk error'));
 	});
 });
 
@@ -289,7 +290,9 @@ describe('命令：批量下载', () => {
 
 		await commandCallback(pluginMocks.addCommand, COMMAND_ID)();
 
-		expect(app.vault.getMarkdownFiles).not.toHaveBeenCalled();
+		expect(app.vault.getMarkdownFiles).toHaveBeenCalledTimes(1);
+		expect(app.vault.modify).not.toHaveBeenCalled();
+		expect(app.vault.createBinary).not.toHaveBeenCalled();
 	});
 
 	it('确认后遍历全部笔记并汇总，失败笔记计入统计', async () => {
@@ -306,9 +309,9 @@ describe('命令：批量下载', () => {
 		await commandCallback(pluginMocks.addCommand, COMMAND_ID)();
 
 		expect(Notice.messages).toEqual([
-			'开始从 COS 下载 2 篇笔记中的附件…',
-			'批量下载完成：下载 0 个附件，1 篇笔记处理失败',
+			'批量下载完成：成功改链 0，失败 0，取消 0',
 		]);
+		expect(showBatchReport).toHaveBeenLastCalledWith(expect.anything(), expect.stringContaining('disk error'));
 	});
 });
 

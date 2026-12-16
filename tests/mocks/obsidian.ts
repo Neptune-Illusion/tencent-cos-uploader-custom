@@ -188,7 +188,7 @@ export class ButtonComponent {
 	static instances: ButtonComponent[] = [];
 	text = '';
 	cta = false;
-	clickHandler: (() => void) | null = null;
+	clickHandler: (() => unknown) | null = null;
 	constructor(public readonly containerEl: unknown) {
 		ButtonComponent.instances.push(this);
 	}
@@ -221,4 +221,22 @@ export class Modal {
 	close(): void {
 		(this as unknown as { onClose(): void }).onClose();
 	}
+}
+
+// YAML subset sufficient for frontmatter fixtures; invalid fixtures explicitly throw.
+export function parseYaml(text: string): unknown {
+	const result: Record<string, unknown> = {};
+	for (const line of text.split('\n')) {
+		const match = /^([\w-]+):\s*(.*)$/.exec(line);
+		if (!match) {
+			const item = /^\s+-\s+(.+)$/.exec(line);
+			if (item && Array.isArray(result.tags)) (result.tags as string[]).push(item[1]);
+			else if (line.trim()) throw new Error('invalid YAML');
+			continue;
+		}
+		const value = match[2];
+		if (value.startsWith('[')) { if (!value.endsWith(']')) throw new Error('invalid YAML'); result[match[1]] = value.slice(1, -1).split(',').map(x => x.trim().replace(/^['"]|['"]$/g, '')); }
+		else result[match[1]] = value ? value.replace(/^['"]|['"]$/g, '') : [];
+	}
+	return result;
 }

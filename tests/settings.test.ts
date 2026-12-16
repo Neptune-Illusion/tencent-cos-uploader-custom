@@ -65,7 +65,8 @@ describe('display', () => {
 			'上传后删除本地附件',
 			'启用多格式文件上传',
 			'允许的文件类型',
-			'上传与下载完整性校验', '内容去重', '按 MD5 去重', '重建去重索引', '备份桶', '启用备份桶', '备份 Bucket', '备份 Region', '备份路径前缀', '备份自定义域名', '备份 Secret Id', '备份 Secret Key', '备份失败策略', '图片处理', '压缩图片', '转换 WebP', '图片质量', '最大图片宽度', '最大图片高度', '文字水印', '水印文字', '水印透明度', '水印位置', '允许自定义 CDN 域名', '测试链接', '密钥加密存储',
+			'上传与下载完整性校验',
+			'批量与排除规则', '批量并发数', '排除文件夹', '排除标签', '本地删除方式', '内容去重', '按 MD5 去重', '重建去重索引', '备份桶', '启用备份桶', '备份 Bucket', '备份 Region', '备份路径前缀', '备份自定义域名', '备份 Secret Id', '备份 Secret Key', '备份失败策略', '图片处理', '压缩图片', '转换 WebP', '图片质量', '最大图片宽度', '最大图片高度', '文字水印', '水印文字', '水印透明度', '水印位置', '允许自定义 CDN 域名', '测试链接', '密钥加密存储',
 			'测试上传',
 		]);
 	});
@@ -364,5 +365,25 @@ describe('FR-02/08/09 设置', () => {
 		const { plugin } = render(); let finish!: () => void;
 		const rebuild = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; })); Object.assign(plugin, { rebuildDedupeIndex: rebuild });
 		const button = setting('重建去重索引').button!, running = button.clickHandler?.(); expect(button.disabled).toBe(true); finish(); await running; expect(button.disabled).toBe(false); expect(rebuild).toHaveBeenCalledOnce();
+	});
+});
+
+describe('FR-03/06/07 settings', () => {
+	it('并发只接受 1–8 整数，排除规则原样保存', async () => {
+		const { plugin } = render();
+		for (const raw of ['0', '9', '3.5', 'NaN', '']) await type('批量并发数', raw);
+		expect(plugin.settings.batchConcurrency).toBe(3); expect(plugin.saveSettings).not.toHaveBeenCalled();
+		await type('批量并发数', '8'); expect(plugin.settings.batchConcurrency).toBe(8);
+		await type('排除文件夹', 'Archive\n**/draft'); await type('排除标签', '#private, Project');
+		expect(plugin.settings.excludedFolders).toBe('Archive\n**/draft'); expect(plugin.settings.excludedTags).toBe('#private, Project');
+	});
+	it('切换 permanent 需确认；取消不保存，确认后保存；trash 直接可选', async () => {
+		const { Modal, ButtonComponent } = await import('./mocks/obsidian');
+		const { plugin } = render(); const dropdown = setting('本地删除方式').dropdown!;
+		const cancelled = dropdown.changeHandler?.('permanent'); Modal.lastInstance?.close(); await cancelled;
+		expect(plugin.settings.deleteMode).toBe('trash'); expect(plugin.saveSettings).not.toHaveBeenCalled();
+		const confirmed = dropdown.changeHandler?.('permanent'); ButtonComponent.instances.at(-1)?.clickHandler?.(); await confirmed;
+		expect(plugin.settings.deleteMode).toBe('permanent'); expect(plugin.saveSettings).toHaveBeenCalledTimes(1);
+		await dropdown.changeHandler?.('trash'); expect(plugin.settings.deleteMode).toBe('trash');
 	});
 });

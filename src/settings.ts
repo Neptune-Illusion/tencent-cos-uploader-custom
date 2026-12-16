@@ -1,6 +1,7 @@
 import { App, Notice, PluginSettingTab, Setting, debounce } from 'obsidian';
 import type TencentCosPlugin from './main';
 import type { TencentCosSettings } from './types';
+import { confirmOperation } from './modal';
 import { buildPublicUrl, validateCustomDomain } from './domain-policy';
 
 /** 设置中类型为 string 的字段 */
@@ -165,7 +166,7 @@ export class TencentCosSettingTab extends PluginSettingTab {
 		this.addToggleSetting({
 			key: 'deleteLocalAfterUpload',
 			name: '上传后删除本地附件',
-			desc: '开启后，本地图片或附件成功上传至 COS 并在笔记中替换为远程链接后，自动将本地对应的源文件移至废纸篓，避免占用本地存储空间。',
+			desc: '开启后，本地图片或附件成功上传至 COS 并在笔记中替换为远程链接后，按下方删除方式清理本地源文件；未校验、未落盘或仍被引用时保留。',
 			enabledNotice: '已开启：上传成功后将安全删除本地附件',
 		});
 		this.addToggleSetting({
@@ -183,6 +184,7 @@ export class TencentCosSettingTab extends PluginSettingTab {
 			multiline: true,
 		});
 		this.addToggleSetting({ key: 'verifyAfterUpload', name: '上传与下载完整性校验', desc: '默认开启：上传后 HEAD 校验长度与 MD5，必要时完整回读；下载验证通过后才写文件。增加对象读取请求和内存开销。' });
+		this.addBatchAndCleanupSettings();
 		this.addTransferSettings();
 		this.addDomainAndSecuritySettings();
 		this.addTestConnectionSetting();
@@ -267,12 +269,25 @@ export class TencentCosSettingTab extends PluginSettingTab {
 			});
 		});
 	}
-	private addNumberSetting(key: 'imageQuality' | 'maxImageWidth' | 'maxImageHeight' | 'watermarkOpacity', name: string, min: number, max: number, integer: boolean): void {
+	private addNumberSetting(key: 'batchConcurrency' | 'imageQuality' | 'maxImageWidth' | 'maxImageHeight' | 'watermarkOpacity', name: string, min: number, max: number, integer: boolean): void {
 		new Setting(this.containerEl).setName(name).setDesc(key.startsWith('maxImage') ? '像素，0 表示不限；始终等比缩小，不放大。' : `范围 ${min}–${max}`)
 			.addText((text) => text.setValue(String(this.plugin.settings[key])).onChange(async (raw) => {
 				const value = Number(raw);
 				if (!raw.trim() || !Number.isFinite(value) || value < min || value > max || (integer && !Number.isSafeInteger(value))) { new Notice(`${name}请输入${min}–${max}范围内的${integer ? '整数' : '数值'}`); return; }
 				this.plugin.settings[key] = value; await this.plugin.saveSettings();
+			}));
+	}
+
+	private addBatchAndCleanupSettings(): void {
+		new Setting(this.containerEl).setName('批量与排除规则').setHeading();
+		this.addNumberSetting('batchConcurrency', '批量并发数', 1, 8, true);
+		this.addTextSetting({ key: 'excludedFolders', name: '排除文件夹', desc: '每行一条；支持 * 与整段 **；Archive 不匹配 Archives。仅影响上传。', placeholder: 'Archive\n**/draft', multiline: true, normalize: value => value });
+		this.addTextSetting({ key: 'excludedTags', name: '排除标签', desc: '逗号或换行分隔，忽略大小写；project 匹配 project/foo。仅影响上传。', placeholder: '#private, draft', multiline: true, normalize: value => value });
+		new Setting(this.containerEl).setName('本地删除方式').setDesc('总开关由“上传后删除本地附件”控制。仅删除已校验、已落盘改链且全库无剩余引用的原文件；Markdown 永不删除。')
+			.addDropdown(dropdown => dropdown.addOption('trash', '移入回收站').addOption('permanent', '永久删除（不可恢复）').setValue(this.plugin.settings.deleteMode).onChange(async value => {
+				if (value !== 'trash' && value !== 'permanent') return;
+				if (value === 'permanent' && this.plugin.settings.deleteMode !== value && !await confirmOperation(this.app, '永久删除本地附件', '永久删除不可恢复。执行前仍会检查校验结果、笔记落盘、源字节与全库引用。确认切换？')) { dropdown.setValue(this.plugin.settings.deleteMode); return; }
+				this.plugin.settings.deleteMode = value; await this.plugin.saveSettings();
 			}));
 	}
 

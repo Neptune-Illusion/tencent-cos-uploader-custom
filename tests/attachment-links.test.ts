@@ -24,7 +24,7 @@ function link(overrides: Partial<AttachmentLink>): AttachmentLink {
 describe('extractAttachmentLinks', () => {
 	it('解析 wiki 图片及其尺寸别名', () => {
 		const [first] = extractAttachmentLinks('![[my pic.png|300]]');
-		expect(first).toEqual({
+		expect(first).toMatchObject({
 			raw: '![[my pic.png|300]]',
 			path: 'my pic.png',
 			alt: '300',

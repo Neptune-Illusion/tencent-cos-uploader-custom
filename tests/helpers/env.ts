@@ -81,13 +81,14 @@ export interface Env {
 }
 
 function createApp(handlers: Map<string, Handler>, contents: Map<TFile, string>) {
-	return {
+	const app = {
 		workspace: {
 			on: vi.fn((name: string, callback: Handler) => {
 				handlers.set(name, callback);
 				return { name };
 			}),
 			onLayoutReady: vi.fn((callback: () => void) => callback()),
+			getLeavesOfType: vi.fn((): Array<{ view: unknown }> => []),
 			getActiveFile: vi.fn((): TFile | null => null),
 			getActiveViewOfType: vi.fn(() => null),
 		},
@@ -102,15 +103,20 @@ function createApp(handlers: Map<string, Handler>, contents: Map<TFile, string>)
 				contents.set(file, data);
 				return Promise.resolve();
 			}),
+			process: vi.fn(async (file: TFile, fn: (text: string) => string) => {
+				const next = fn(contents.get(file) ?? ''); await app.vault.modify(file, next); return next;
+			}),
+			delete: vi.fn(() => Promise.resolve()),
 			readBinary: vi.fn(() => Promise.resolve(new ArrayBuffer(8))),
 			createBinary: vi.fn((path: string, _data: ArrayBuffer) =>
 				Promise.resolve(makeFile(path)),
 			),
-			getMarkdownFiles: vi.fn((): TFile[] => []),
+			getMarkdownFiles: vi.fn((): TFile[] => [...contents.keys()].filter(f => f.extension.toLowerCase() === 'md')),
 			getFiles: vi.fn((): TFile[] => []),
-			getAbstractFileByPath: vi.fn((_path: string): TFile | null => null),
+			getAbstractFileByPath: vi.fn((path: string): TFile | null => app.vault.getFiles().find(f => f.path === path) ?? [...contents.keys()].find(f => f.path === path) ?? null),
 		},
 		metadataCache: {
+			getFileCache: vi.fn(() => null),
 			getFirstLinkpathDest: vi.fn((_linkpath: string, _source: string): TFile | null => null),
 			fileToLinktext: vi.fn((file: TFile) => file.name),
 		},
@@ -121,6 +127,7 @@ function createApp(handlers: Map<string, Handler>, contents: Map<TFile, string>)
 			),
 		},
 	};
+	return app;
 }
 
 /** 创建插件实例与全部 Obsidian 依赖的替身（尚未调用 onload） */

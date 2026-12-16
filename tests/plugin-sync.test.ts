@@ -15,6 +15,7 @@ async function setup(settings = {}) {
 	await env.plugin.onload();
 	const uploader = env.useFakeUploader();
 	env.contents.set(note, '');
+	env.app.vault.getFiles.mockReturnValue([note, pic]);
 	env.app.metadataCache.getFirstLinkpathDest.mockImplementation(
 		(linkpath: string) => (linkpath === 'pic.png' ? pic : null),
 	);
@@ -95,13 +96,13 @@ describe('syncNoteAttachments：本地附件', () => {
 		expect(contents.get(note)).toBe('[文档](https://cos/doc.pdf)');
 	});
 
-	it('找不到的本地文件：跳过，不报失败', async () => {
+	it('找不到的本地文件：保留原文并报告解析失败', async () => {
 		const { internals, contents } = await setup();
 		contents.set(note, '![[missing.png]]');
 
 		const stats = await internals.syncNoteAttachments(note);
 
-		expect(stats).toMatchObject({ uploadedCount: 0, failedCount: 0 });
+		expect(stats).toMatchObject({ uploadedCount: 0, failedCount: 1 });
 	});
 
 	it('上传失败：计入失败、笔记不变、不删除本地文件', async () => {
@@ -489,18 +490,19 @@ describe('findAttachmentFile', () => {
 		expect(internals.findAttachmentFile('img/pic.png', note)).toBe(pic);
 	});
 
-	it('回退：带扩展名时按文件名在整个库中搜索', async () => {
+	it('只有无目录且唯一的文件名允许全库回退', async () => {
 		const { internals, app } = await setup();
 		app.metadataCache.getFirstLinkpathDest.mockReturnValue(null);
 		app.vault.getFiles.mockReturnValue([note, pic]);
 
-		expect(internals.findAttachmentFile('somewhere/else/pic.png', note)).toBe(pic);
+		expect(internals.findAttachmentFile('somewhere/else/pic.png', note)).toBeNull();
+		expect(internals.findAttachmentFile('pic.png', note)).toBe(pic);
 	});
 
 	it('无扩展名的普通词汇不会按文件名误匹配', async () => {
 		const { internals, app } = await setup();
 		app.metadataCache.getFirstLinkpathDest.mockReturnValue(null);
-		app.vault.getFiles.mockReturnValue([makeFile('pic')]);
+		app.vault.getFiles.mockReturnValue([makeFile('other/pic')]);
 
 		expect(internals.findAttachmentFile('pic', note)).toBeNull();
 	});
@@ -579,13 +581,13 @@ describe('新附件自动上传', () => {
 	});
 
 	it('同一文件短时间内重复触发：只执行一条检查链', async () => {
-		const { handler, app } = await setupAuto();
+		const { handler, uploader } = await setupAuto();
 
 		handler<(file: unknown) => void>('vault:create')(pic);
 		handler<(file: unknown) => void>('vault:create')(pic);
 		await vi.advanceTimersByTimeAsync(500);
 
-		expect(app.vault.read).toHaveBeenCalledTimes(1);
+		expect(uploader.uploadFile).toHaveBeenCalledTimes(1);
 	});
 
 	it.each([
@@ -627,7 +629,7 @@ describe('新附件自动上传', () => {
 		await vi.advanceTimersByTimeAsync(5000);
 
 		// 上传失败只计入失败统计；链接已找到，因此不会进入重试
-		expect(app.vault.read).toHaveBeenCalledTimes(1);
+		expect(uploader.uploadFile).toHaveBeenCalledTimes(1);
 		expect(app.vault.modify).not.toHaveBeenCalled();
 	});
 

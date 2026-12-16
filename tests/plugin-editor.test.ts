@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { editableView } from './helpers/editor';
 import { Notice } from './mocks/obsidian';
 import { CONFIGURED, createEnv, flushPromises, makeFile } from './helpers/env';
 import { TencentCosUploader as FakeUploader } from './mocks/uploader';
@@ -9,13 +10,9 @@ vi.mock('../src/image-resizer', () => import('./mocks/image-resizer'));
 
 const CURSOR = { line: 3, ch: 7 };
 
+let editorEnv: ReturnType<typeof createEnv>;
 function makeEditor(selection = '') {
-	return {
-		replaceRange: vi.fn(),
-		replaceSelection: vi.fn(),
-		getCursor: vi.fn(() => CURSOR),
-		getSelection: vi.fn(() => selection),
-	};
+	return editableView(editorEnv, note, selection || '\n\n\n       ', selection ? { start: 0, end: selection.length } : undefined).editor;
 }
 
 function image(name = 'shot.png'): File {
@@ -52,6 +49,7 @@ async function setup(settings = {}) {
 	const env = createEnv({ ...CONFIGURED, ...settings });
 	await env.plugin.onload();
 	const uploader = env.useFakeUploader();
+	editorEnv = env;
 	return { ...env, uploader, editor: makeEditor() };
 }
 
@@ -66,7 +64,7 @@ describe('editor-paste', () => {
 		const { handler, editor } = await setup();
 		handler<EventHandler>('editor-paste')(pasteEvent([image('a[1].png')]), editor, { file: note });
 		await flushPromises();
-		expect(editor.replaceRange).toHaveBeenCalledWith('![a\\[1\\]](https://cos/a[1].png)', CURSOR);
+		expect(editor.transaction.mock.calls[0]?.[0].changes?.[0]).toMatchObject({ text: '![a\\[1\\]](https://cos/a[1].png)', from: CURSOR });
 	});
 	it('粘贴图片：同步阻止默认行为，上传后在光标处插入图片链接', async () => {
 		const { handler, uploader, editor } = await setup();
@@ -81,8 +79,8 @@ describe('editor-paste', () => {
 			noteName: 'daily note',
 			notePath: 'notes/daily note.md',
 			folderPath: 'notes', vaultName: 'Test Vault',
-		});
-		expect(editor.replaceRange).toHaveBeenCalledWith('![shot](https://cos/shot.png)', CURSOR);
+		}, expect.anything());
+		expect(editor.transaction.mock.calls[0]?.[0].changes?.[0]).toMatchObject({ text: '![shot](https://cos/shot.png)', from: CURSOR });
 		expect(Notice.messages).toEqual(['图片上传成功！']);
 	});
 
@@ -105,7 +103,7 @@ describe('editor-paste', () => {
 		await flushPromises();
 
 		expect(event.preventDefault).toHaveBeenCalled();
-		expect(editor.replaceRange).toHaveBeenCalledWith('[report.pdf](https://cos/report.pdf)', CURSOR);
+		expect(editor.transaction.mock.calls[0]?.[0].changes?.[0]).toMatchObject({ text: '[report.pdf](https://cos/report.pdf)', from: CURSOR });
 		expect(Notice.messages).toEqual(['文件上传成功！']);
 	});
 
@@ -132,7 +130,7 @@ describe('editor-paste', () => {
 		handler<EventHandler>('editor-paste')(event, editor, { file: note });
 		await flushPromises();
 
-		expect(editor.replaceRange).toHaveBeenCalled();
+		expect(editor.transaction).toHaveBeenCalled();
 	});
 
 	it('手动上传模式：完全不处理', async () => {
@@ -185,14 +183,14 @@ describe('editor-paste', () => {
 		expect(uploader.uploadFile).not.toHaveBeenCalled();
 	});
 
-	it('上传器未初始化：提示配置问题', async () => {
+	it('上传器被释放但配置有效：按需恢复后上传', async () => {
 		const { handler, plugin, editor } = await setup();
 		plugin.uploader = null;
 
 		handler<EventHandler>('editor-paste')(pasteEvent([image()]), editor, { file: note });
 		await flushPromises();
 
-		expect(Notice.messages).toEqual(['COS上传器未初始化，请检查配置']);
+		expect(Notice.messages).toEqual(['图片上传成功！']);
 	});
 
 	it('多文件按顺序上传；某个失败不影响后续文件', async () => {
@@ -204,9 +202,9 @@ describe('editor-paste', () => {
 		await flushPromises();
 
 		expect(uploader.uploadFile).toHaveBeenCalledTimes(2);
-		expect(editor.replaceRange).toHaveBeenCalledTimes(1);
-		expect(editor.replaceRange).toHaveBeenCalledWith('![b](https://cos/b.png)', CURSOR);
-		expect(Notice.messages).toEqual(['文件上传失败：timeout', '图片上传成功！']);
+		expect(editor.transaction).toHaveBeenCalledTimes(1);
+		expect(editor.transaction.mock.calls[0]?.[0].changes?.[0]).toMatchObject({ text: '![b](https://cos/b.png)', from: CURSOR });
+		await vi.waitFor(() => expect(Notice.messages).toEqual(['文件上传失败：timeout', '图片上传成功！']));
 	});
 
 	it('混合粘贴：只上传受支持的文件', async () => {
@@ -232,7 +230,7 @@ describe('editor-drop', () => {
 		expect(event.stopPropagation).toHaveBeenCalledTimes(1);
 		await flushPromises();
 
-		expect(editor.replaceRange).toHaveBeenCalledWith('![shot](https://cos/shot.png)', CURSOR);
+		expect(editor.transaction.mock.calls[0]?.[0].changes?.[0]).toMatchObject({ text: '![shot](https://cos/shot.png)', from: CURSOR });
 	});
 
 	it('拖拽含不受支持的文件时同样接管事件，但只上传受支持的部分', async () => {
@@ -313,7 +311,8 @@ describe('editor-menu：上传选中的本地附件', () => {
 		await flushPromises();
 
 		expect(uploader.uploadFile).toHaveBeenCalledTimes(1);
-		expect(editor.replaceSelection).toHaveBeenCalledWith('前 ![a*200](https://cos/a.png) 后');
+		expect(editor.getValue()).toBe('前 ![a*200](https://cos/a.png) 后');
+		expect(editor.transaction).toHaveBeenCalledTimes(1);
 		expect(Notice.messages).toEqual(['成功上传 1 个附件到 COS']);
 	});
 
@@ -345,7 +344,7 @@ describe('editor-menu：上传选中的本地附件', () => {
 		await item?.click();
 		await flushPromises();
 
-		expect(editor.replaceSelection).not.toHaveBeenCalled();
+		expect(editor.transaction).not.toHaveBeenCalled();
 		expect(Notice.messages).toEqual(['附件上传失败，共 1 个']);
 	});
 });

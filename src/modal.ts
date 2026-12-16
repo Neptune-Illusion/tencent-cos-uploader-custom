@@ -112,3 +112,50 @@ export function requestMasterPassword(app: App, mode: 'unlock' | 'set' | 'change
 		else new MasterPasswordModal(app, reason, mode, resolve).open();
 	});
 }
+
+export type BatchPreviewChoice = 'start' | 'preview' | 'cancel';
+/** ESC/遮罩统一取消，只有明确“开始执行”才运行。 */
+export class BatchPreviewModal extends Modal {
+	private settled = false;
+	constructor(app: App, private readonly text: string, private readonly resolve: (choice: BatchPreviewChoice) => void) { super(app); }
+	override onOpen(): void {
+		this.contentEl.createEl('h2', { text: '批量预演（只读）' });
+		this.contentEl.createEl('p', { text: this.text });
+		for (const [label, choice] of [['取消', 'cancel'], ['仅预演', 'preview'], ['开始执行', 'start']] as const) {
+			new ButtonComponent(this.contentEl).setButtonText(label).onClick(() => { this.settle(choice); this.close(); });
+		}
+	}
+	private settle(choice: BatchPreviewChoice): void { if (!this.settled) { this.settled = true; this.resolve(choice); } }
+	override onClose(): void { this.settle('cancel'); this.contentEl.empty(); }
+}
+export function previewBatch(app: App, text: string): Promise<BatchPreviewChoice> {
+	return new Promise(resolve => new BatchPreviewModal(app, text, resolve).open());
+}
+export class BatchProgressModal extends Modal {
+	private status: HTMLElement | null = null;
+	private completed = false;
+	constructor(app: App, private readonly cancel: () => void) { super(app); }
+	override onOpen(): void {
+		this.contentEl.createEl('h2', { text: '批量附件处理' });
+		this.status = this.contentEl.createEl('p', { text: '正在扫描笔记…' });
+		new ButtonComponent(this.contentEl).setButtonText('取消任务').onClick(() => { this.cancel(); this.update('正在取消，等待在途操作结束…'); });
+	}
+	update(text: string): void { if (this.status) this.status.textContent = text; }
+	finish(): void { this.completed = true; this.close(); }
+	override onClose(): void { if (!this.completed) this.cancel(); this.contentEl.empty(); }
+}
+export class BatchReportModal extends Modal {
+	constructor(app: App, private readonly text: string) { super(app); }
+	override onOpen(): void {
+		this.contentEl.createEl('h2', { text: '批量处理报告' });
+		const area = this.contentEl.createEl('textarea');
+		area.value = this.text; area.readOnly = true; area.rows = 18;
+		this.contentEl.createEl('p', { text: '可选择文本手动复制；失败项保留原文，重跑可重试。' });
+		new ButtonComponent(this.contentEl).setButtonText('复制报告').onClick(async () => {
+			try { await navigator.clipboard.writeText(this.text); }
+			catch { area.focus(); area.select(); }
+		});
+	}
+	override onClose(): void { this.contentEl.empty(); }
+}
+export function showBatchReport(app: App, text: string): void { new BatchReportModal(app, text).open(); }

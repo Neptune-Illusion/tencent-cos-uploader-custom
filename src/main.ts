@@ -6,16 +6,18 @@ import {
 	Platform,
 	Plugin,
 	TFile,
-	requestUrl,
 } from 'obsidian';
 import {
-	buildLocalAttachmentLink,
 	buildRemoteAttachmentLink,
 	extractAttachmentLinks,
 } from './attachment-links';
 import { ImageResizer } from './image-resizer';
-import { escapeMarkdownAlt } from './naming';
-import { confirmOperation, requestMasterPassword } from './modal';
+import { confirmOperation, requestMasterPassword, previewBatch, BatchProgressModal, showBatchReport } from './modal';
+import { resolveLocalAttachment, isUploadableAttachment } from './attachment-resolver';
+import { shouldExcludeNote } from './exclusion-rules';
+import { NoteTransaction, type EditorBinding } from './note-transaction';
+import { NoteSyncService, type NoteResult } from './note-sync-service';
+import { BatchRunner, formatBatchPlan, formatBatchReport } from './batch-runner';
 import { CredentialVault } from './credential-vault';
 import { DedupeIndex } from './dedupe-index';
 import { TransferStatistics } from './transfer-statistics';
@@ -24,48 +26,19 @@ import { TencentCosSettingTab } from './settings';
 import {
 	DEFAULT_SETTINGS,
 	type AttachmentLink,
-	type NoteContext,
 	type SyncStats,
 	type TencentCosSettings,
-	type UploadResult,
 } from './types';
 import { TencentCosUploader } from './uploader';
 import {
-	extensionForMimeType,
-	filenameFromUrl,
 	getErrorMessage,
-	getMimeType,
-	hasFileExtension,
-	isImageExtension,
-	safeDecodeURIComponent,
-	sanitizeFileName,
 } from './utils';
 
 const AUTO_UPLOAD_DELAY_MS = 500;
 const AUTO_UPLOAD_MAX_RETRIES = 2;
 const UPLOADER_NOT_READY = 'COS 上传器未初始化，请检查配置';
-const BACKUP_FILE_SUFFIX = '-backup.md';
-
-/** 单次上传阶段的结果（附带内容替换和已上传的本地文件） */
-interface UploadPhaseResult {
-	uploadedCount: number; failedCount: number;
-	transfers: UploadResult[];
-	content: string;
-}
-
-interface LocalUploadPhaseResult extends UploadPhaseResult {
-	/** 成功上传的本地文件；应在笔记写回成功后再按需删除 */
-	uploadedFiles: TFile[];
-}
 
 type EditorInfo = MarkdownView | MarkdownFileInfo;
-
-function toNoteContext(file: TFile, vaultName: string): NoteContext {
-	return {
-		noteName: file.basename || '未命名', notePath: file.path,
-		folderPath: file.parent?.path === '/' ? '' : file.parent?.path ?? '', vaultName
-	};
-}
 
 export default class TencentCosPlugin extends Plugin {
 	override settings: TencentCosSettings = { ...DEFAULT_SETTINGS };
@@ -80,9 +53,17 @@ export default class TencentCosPlugin extends Plugin {
 	private readonly pendingAutoUploads = new Map<string, number>();
 	/** 首次完成配置并连接成功时，提示一次“配置已完成” */
 	private awaitingFirstSetup = false;
+	private noteTransaction: NoteTransaction | null = null;
+	private vaultRevision = 0;
+	private activeBatch: BatchRunner | null = null;
+	private batchPending = false;
+	private batchProgress: BatchProgressModal | null = null;
+	private permanentModeConfirmed = false;
+	private readonly downloadPaths = new Map<string, number>();
 
 	override async onload(): Promise<void> {
 		await this.loadSettings();
+		for (const event of ['modify', 'create', 'delete', 'rename'] as const) this.registerEvent(this.app.vault.on(event as 'modify', () => { this.vaultRevision++; }));
 		this.awaitingFirstSetup = !this.isConfigured();
 
 		this.addSettingTab(new TencentCosSettingTab(this.app, this));
@@ -109,6 +90,7 @@ export default class TencentCosPlugin extends Plugin {
 	}
 
 	override onunload(): void {
+		this.activeBatch?.cancel();
 		void this.dedupeIndex?.flush();
 		this.unloaded = true;
 		this.lockCredentials();
@@ -141,6 +123,7 @@ export default class TencentCosPlugin extends Plugin {
 		catch (error) { Object.assign(this.settings, store.value); throw error; }
 	}
 	lockCredentials(): void {
+		this.activeBatch?.cancel();
 		this.credentialGeneration++;
 		this.uploader = null;
 		this.credentialVault?.lock();
@@ -201,7 +184,7 @@ export default class TencentCosPlugin extends Plugin {
 		const { secretId, secretKey, bucket, region, encryptSecretKey, secretKeyEncrypted } = this.settings;
 		return Boolean(secretId && (encryptSecretKey ? secretKeyEncrypted : secretKey) && bucket && region);
 	}
-	async ensureUploader(reason = '执行 COS 操作'): Promise<TencentCosUploader> {
+	async ensureUploader(reason = '执行 COS 操作', options: { resumePending?: boolean } = {}): Promise<TencentCosUploader> {
 		if (this.unloaded) throw new Error('插件已卸载');
 		if (this.uploader) return this.uploader;
 		if (!this.isConfigured()) throw new Error(UPLOADER_NOT_READY);
@@ -211,13 +194,12 @@ export default class TencentCosPlugin extends Plugin {
 		}
 		if (this.unloaded) throw new Error('插件已卸载');
 		this.uploader ??= this.createUploader();
-		void this.resumeLockedUploads();
+		if (options.resumePending !== false) void this.resumeLockedUploads();
 		return this.uploader;
 	}
 	private assertOperationActive(generation: number): void {
 		if (this.unloaded || generation !== this.credentialGeneration) throw new Error('密钥已锁定、配置已变更或插件已卸载，已保留原文和本地文件');
 	}
-	private async requireUploader(): Promise<TencentCosUploader> { return this.ensureUploader(); }
 	private async tryEnsureUploader(message = UPLOADER_NOT_READY): Promise<TencentCosUploader | null> {
 		if (!this.uploader && !this.settings.encryptSecretKey) { new Notice(message); return null; }
 		try { return await this.ensureUploader(); }
@@ -256,6 +238,7 @@ export default class TencentCosPlugin extends Plugin {
 
 	private registerEditorEvents(): void {
 		const { workspace } = this.app;
+		this.registerEvent(workspace.on('editor-change', () => { this.vaultRevision++; }));
 
 		this.registerEvent(
 			workspace.on('editor-drop', (event, editor, info) => {
@@ -263,6 +246,7 @@ export default class TencentCosPlugin extends Plugin {
 				const files = Array.from(event.dataTransfer?.files ?? []);
 				if (files.length === 0 || this.settings.manualUploadMode) return;
 
+				if (this.isExcludedEditor(info, editor)) return;
 				if (this.isLocked()) { new Notice('COS 密钥已锁定，请先在设置中解锁；附件将保存在本地'); return; }
 				event.preventDefault();
 				event.stopPropagation();
@@ -281,6 +265,7 @@ export default class TencentCosPlugin extends Plugin {
 				).filter((file) => this.isUploadableFile(file));
 				if (files.length === 0) return;
 
+				if (this.isExcludedEditor(info, editor)) return;
 				if (this.isLocked()) { new Notice('COS 密钥已锁定，请先在设置中解锁；附件将保存在本地'); return; }
 				event.preventDefault();
 				void this.uploadFilesIntoEditor(files, editor, info);
@@ -340,33 +325,53 @@ export default class TencentCosPlugin extends Plugin {
 	}
 
 	private registerCommands(): void {
-		this.addCommand({
-			id: 'sync-all-vault-attachments-to-cos',
-			name: '批量同步库内附件到 COS',
-			callback: async () => {
-				if (!await this.tryEnsureUploader('请先配置 COS 设置')) return;
-				const confirmed = await confirmOperation(
-					this.app,
-					'批量同步附件',
-					'将扫描库内全部 Markdown 笔记，把本地图片和允许的附件上传到 COS，并替换链接。不会删除本地文件。',
-				);
-				if (confirmed) await this.syncAllVaultAttachments();
-			},
-		});
-
-		this.addCommand({
-			id: 'download-all-cos-attachments-to-vault',
-			name: '批量下载 COS 附件到本地',
-			callback: async () => {
-				if (!await this.tryEnsureUploader('请先配置 COS 设置')) return;
-				const confirmed = await confirmOperation(
-					this.app,
-					'批量下载 COS 附件',
-					'将扫描库内全部 Markdown 笔记，只下载当前 COS 配置生成的链接，保存到 Obsidian 的附件目录并替换链接。不会删除 COS 中的文件。',
-				);
-				if (confirmed) await this.downloadAllCosAttachments();
-			},
-		});
+		this.addCommand({ id: 'sync-all-vault-attachments-to-cos', name: '批量同步库内附件到 COS', callback: () => this.runBatch('upload') });
+		this.addCommand({ id: 'download-all-cos-attachments-to-vault', name: '批量下载 COS 附件到本地', callback: () => this.runBatch('download') });
+	}
+	private transaction(): NoteTransaction { return this.noteTransaction ??= new NoteTransaction(this.app); }
+	private async syncService(readonlyPlan = false): Promise<NoteSyncService> {
+		const uploader = await this.ensureUploader('执行 COS 操作', { resumePending: !readonlyPlan });
+		const generation = this.credentialGeneration;
+		return new NoteSyncService(this.app, this.transaction(), uploader.snapshot(), { ...this.settings },
+			() => this.assertOperationActive(generation), () => this.vaultRevision, path => { this.downloadPaths.set(path, Date.now() + 60_000); });
+	}
+	private isExcludedEditor(info: EditorInfo, editor: Editor): boolean {
+		return !!info.file && shouldExcludeNote(this.app, info.file, this.settings, this.settings.excludedTags.trim() ? editor.getValue() : undefined).excluded;
+	}
+	private binding(editor: Editor, info: EditorInfo): EditorBinding {
+		return { editor, get file() { return info.file; }, save: info instanceof MarkdownView ? () => info.save() : undefined };
+	}
+	private async confirmPermanent(settings = this.settings): Promise<boolean> {
+		if (!settings.deleteLocalAfterUpload || settings.deleteMode !== 'permanent') return true;
+		const confirmed = await confirmOperation(this.app, '永久删除本地附件', '已校验成功、链接落盘且没有剩余本地引用的源文件将永久删除，不可恢复。Markdown 永不删除。');
+		if (confirmed) this.permanentModeConfirmed = true;
+		return confirmed;
+	}
+	private async runBatch(direction: 'upload' | 'download'): Promise<void> {
+		if (this.activeBatch || this.batchPending) { this.batchProgress?.open(); new Notice('已有批量任务正在运行，请在进度窗口查看或取消'); return; }
+		// Reserve before awaiting unlock so repeated commands cannot overlap planning.
+		if (!this.isConfigured()) { new Notice('请先配置 COS 设置'); return; }
+		const generation = this.credentialGeneration;
+		let progress: BatchProgressModal | undefined;
+		// The pending marker spans unlock, planning and preview as well as execution.
+		this.batchPending = true;
+		try {
+			const service = await this.syncService(true);
+			const runner = new BatchRunner(this.app, service); this.activeBatch = runner;
+			progress = new BatchProgressModal(this.app, () => runner.cancel()); this.batchProgress = progress; progress.open();
+			const plan = await runner.plan(direction, count => progress?.update(`正在预演，已扫描 ${count} 篇笔记…`));
+			progress.finish(); progress = undefined; this.batchProgress = null;
+			const choice = runner.token.cancelled ? 'cancel' : await previewBatch(this.app, formatBatchPlan(plan));
+			if (choice === 'preview') { showBatchReport(this.app, formatBatchPlan(plan)); return; }
+			if (choice !== 'start') return;
+			this.assertOperationActive(generation);
+			// Starting the preview explicitly confirms the displayed permanent deletion policy.
+			progress = new BatchProgressModal(this.app, () => runner.cancel()); this.batchProgress = progress; progress.open();
+			const report = await runner.run(plan, state => progress?.update(`${state.cancelling ? '正在取消，等待在途操作结束；' : ''}笔记 ${state.processedNotes}/${state.totalNotes}，引用 ${state.processedReferences}/${state.totalReferences}；成功 ${state.success}，失败 ${state.failed}，去重 ${state.deduped}，取消 ${state.cancelled}`), true);
+			showBatchReport(this.app, formatBatchReport(report));
+			new Notice(`${direction === 'upload' ? '批量附件同步' : '批量下载'}完成：成功改链 ${report.success}，失败 ${report.failed}，取消 ${report.cancelled}`);
+		} catch (error) { new Notice(`批量操作失败：${getErrorMessage(error)}`); }
+		finally { progress?.finish(); this.batchProgress = null; this.activeBatch = null; this.batchPending = false; }
 	}
 
 	// ---------------------------------------------------------------------
@@ -374,71 +379,51 @@ export default class TencentCosPlugin extends Plugin {
 	// ---------------------------------------------------------------------
 
 	/** 依次上传拖拽 / 粘贴的文件，并把链接插入光标处 */
-	private async uploadFilesIntoEditor(
-		files: File[],
-		editor: Editor,
-		info: EditorInfo,
-	): Promise<void> {
-		const uploadable = files.filter((file) => this.isUploadableFile(file));
-		if (uploadable.length === 0) return;
-
+	private async uploadFilesIntoEditor(files: File[], editor: Editor, info: EditorInfo): Promise<void> {
 		const note = info.file;
-		if (!note) {
-			new Notice('未找到当前文件');
-			return;
-		}
-		const uploader = await this.tryEnsureUploader('COS上传器未初始化，请检查配置');
-		if (!uploader) return;
-		const generation = this.credentialGeneration;
-
-		const context = toNoteContext(note, this.app.vault.getName());
-		for (const file of uploadable) {
-			const isImage = file.type.startsWith('image/');
-			try {
-				const result = await uploader.uploadFile(file, context);
-				const link = isImage
-					? `![${escapeMarkdownAlt(result.displayName)}](${result.url})`
-					: `[${escapeMarkdownAlt(file.name)}](${result.url})`;
-				this.assertOperationActive(generation);
-				editor.replaceRange(link, editor.getCursor());
-				new Notice(`${isImage ? '图片' : '文件'}上传成功！`);
-			} catch (error) {
-				new Notice('文件上传失败：' + getErrorMessage(error));
-				console.error('Upload error:', error);
-			}
-		}
+		if (!note) { new Notice('未找到当前文件'); return; }
+		if (this.isExcludedEditor(info, editor)) return;
+		const uploadable = files.filter(file => this.isUploadableFile(file));
+		if (!uploadable.length) return;
+		try {
+			const service = await this.syncService();
+			const generation = this.credentialGeneration;
+			await this.transaction().withLock(note, async () => {
+				const snapshot = await this.transaction().snapshot(note, this.binding(editor, info));
+				if (shouldExcludeNote(this.app, note, service.settings, snapshot.text).excluded) return;
+				const cursor = editor.posToOffset(editor.getCursor());
+				const replacements: string[] = [];
+				for (const file of uploadable) {
+					try {
+						const result = await service.uploadAsset(file, note, new TransferStatistics());
+						replacements.push(buildRemoteAttachmentLink({ raw: '', path: '', alt: file.name, isImage: file.type.startsWith('image/'), isExternal: false }, { name: file.name, extension: file.name.split('.').pop() ?? '' }, result));
+					} catch (error) { new Notice('文件上传失败：' + getErrorMessage(error)); }
+				}
+				if (replacements.length) {
+					await this.transaction().commit(snapshot, [{ start: cursor, end: cursor, expectedRaw: '', text: replacements.join('\n') }], () => this.assertOperationActive(generation), () => { if (info.file?.path !== note.path) throw new Error('编辑器已切换文件'); });
+					new Notice(`${uploadable[0].type.startsWith('image/') ? '图片' : '文件'}上传成功！`);
+				}
+			});
+		} catch (error) { new Notice('文件上传失败：' + getErrorMessage(error)); }
 	}
-
-	private async uploadSelectedLinks(
-		editor: Editor,
-		info: EditorInfo,
-		selection: string,
-		links: AttachmentLink[],
-	): Promise<void> {
-		if (!await this.tryEnsureUploader()) return;
+	private async uploadSelectedLinks(editor: Editor, info: EditorInfo, selection: string, _links: AttachmentLink[]): Promise<void> {
 		const note = info.file;
-		if (!note) {
-			new Notice('未找到当前笔记');
-			return;
-		}
-
-		const generation = this.credentialGeneration;
-		const result = await this.uploadLocalAttachmentLinks(
-			note,
-			selection,
-			links,
-		);
-		if (result.uploadedCount > 0) {
-			this.assertOperationActive(generation);
-			editor.replaceSelection(result.content);
-			this.assertOperationActive(generation);
-			await this.deleteLocalAttachments(result.uploadedFiles);
-			new Notice(
-				`成功上传 ${result.uploadedCount} 个附件到 COS${result.failedCount > 0 ? `，${result.failedCount} 个失败` : ''}`,
-			);
-		} else if (result.failedCount > 0) {
-			new Notice(`附件上传失败，共 ${result.failedCount} 个`);
-		}
+		if (!note) { new Notice('未找到当前笔记'); return; }
+		if (this.isExcludedEditor(info, editor)) { new Notice('该笔记被排除规则跳过'); return; }
+		if (!await this.tryEnsureUploader()) return;
+		const from = editor.getCursor('from'), to = editor.getCursor('to');
+		const start = editor.posToOffset(from), end = editor.posToOffset(to);
+		try {
+			const service = await this.syncService();
+			if (!await this.confirmPermanent(service.settings)) return;
+			const result = await service.run(note, { includeExternalImages: false, binding: this.binding(editor, info), permanentConfirmed: true,
+				range: { start, end, text: selection, guard: () => {
+					if (info.file?.path !== note.path || editor.getSelection() !== selection || editor.posToOffset(editor.getCursor('from')) !== start || editor.posToOffset(editor.getCursor('to')) !== end) throw new Error('选区已变化，保留原文');
+				} } });
+			if (result.uploadedCount) new Notice(`成功上传 ${result.uploadedCount} 个附件到 COS${result.failedCount > 0 ? `，${result.failedCount} 个失败` : ''}`);
+			else if (result.failedCount) new Notice(`附件上传失败，共 ${result.failedCount} 个`);
+			this.notifyCleanup(result);
+		} catch (error) { new Notice(`上传处理失败: ${getErrorMessage(error)}`); }
 	}
 
 	private async syncNoteFromMenu(note: TFile): Promise<void> {
@@ -517,339 +502,45 @@ export default class TencentCosPlugin extends Plugin {
 
 	/** 图片，或已启用且在白名单内的文件 */
 	private isUploadableFile(file: File): boolean {
-		return file.type.startsWith('image/') || this.isAllowedFile(file);
+		return file.name.split('.').pop()?.toLowerCase() !== 'md' && (file.type.startsWith('image/') || this.isAllowedFile(file));
 	}
 
-	private isUploadableAttachment(file: TFile): boolean {
-		return (
-			isImageExtension(file.extension) ||
-			(this.settings.enableFileUpload &&
-				this.getAllowedFileExtensions().includes(
-					file.extension.toLowerCase(),
-				))
-		);
-	}
+	private isUploadableAttachment(file: TFile): boolean { return isUploadableAttachment(file, this.settings); }
 
 	/** 将笔记中的链接路径解析为库内文件 */
-	private findAttachmentFile(linkPath: string, source: TFile): TFile | null {
-		const [withoutAnchor = ''] = linkPath.split('#');
-		const path = safeDecodeURIComponent(withoutAnchor);
-
-		const resolved = this.app.metadataCache.getFirstLinkpathDest(
-			path,
-			source.path,
-		);
-		if (resolved) return resolved;
-
-		const byPath = this.app.vault.getAbstractFileByPath(path);
-		if (byPath instanceof TFile) return byPath;
-
-		if (source.parent) {
-			const sibling = this.app.vault.getAbstractFileByPath(
-				`${source.parent.path}/${path}`,
-			);
-			if (sibling instanceof TFile) return sibling;
-		}
-
-		// 仅当包含扩展名时才按文件名回退搜索，避免无扩展名词汇误匹配
-		const fileName = path.split('/').pop() || path;
-		if (!hasFileExtension(fileName)) return null;
-		return (
-			this.app.vault.getFiles().find((file) => file.name === fileName) ??
-			null
-		);
+	private findAttachmentFile(linkPath: string, source: TFile): TFile | null { return resolveLocalAttachment(this.app, linkPath, source); }
+	private notifyCleanup(result: NoteResult): void {
+		for (const failure of result.failures.filter(x => x.stage === 'delete')) new Notice(`${failure.raw}: ${failure.reason}`);
 	}
-
-	// ---------------------------------------------------------------------
-	// 上传 / 下载核心流程
-	// ---------------------------------------------------------------------
-
-	/** 上传链接指向的本地附件，返回替换链接后的文本（不删除本地文件） */
-	private async uploadLocalAttachmentLinks(
-		note: TFile,
-		content: string,
-		links: AttachmentLink[],
-		statistics = new TransferStatistics(),
-	): Promise<LocalUploadPhaseResult> {
-		const uploader = await this.requireUploader();
-		const context = toNoteContext(note, this.app.vault.getName());
-		const uploadedByPath = new Map<string, UploadResult>();
-		const uploadedFiles: TFile[] = [];
-
-		const transfers: UploadResult[] = [];
-		let updated = content;
-		let uploadedCount = 0;
-		let failedCount = 0;
-
-		for (const link of links) {
-			if (link.isExternal) continue;
-
-			const file = this.findAttachmentFile(link.path, note);
-			// 不存在或不受支持的附件直接跳过，不计入失败，避免误报
-			if (!file || !this.isUploadableAttachment(file)) continue;
-
-			try {
-				let result = uploadedByPath.get(file.path);
-				if (!result) {
-					const data = await this.app.vault.readBinary(file);
-					const upload = new File([data], file.name.replace(/\s/g, ''), {
-						type: getMimeType(file.extension),
-					});
-					result = await uploader.uploadFile(upload, context, { onPut: statistics.recordPut });
-					uploadedByPath.set(file.path, result);
-					uploadedFiles.push(file);
-				}
-
-				const replacement = buildRemoteAttachmentLink(link, file, result);
-				updated = updated.replace(link.raw, () => replacement);
-				transfers.push(result);
-				uploadedCount++;
-			} catch (error) {
-				console.error(`上传附件失败: ${link.path}`, error);
-				failedCount++;
-			}
+	private async syncNoteAttachments(note: TFile, notify = true, aggregate?: TransferStatistics): Promise<SyncStats> {
+		const service = await this.syncService();
+		const text = service.settings.excludedTags.trim() ? (await this.transaction().snapshot(note)).text : undefined;
+		if (shouldExcludeNote(this.app, note, service.settings, text).excluded) { if (notify) new Notice('该笔记被排除规则跳过'); return { ...new TransferStatistics().snapshot(), failedCount: 0 }; }
+		if (!await this.confirmPermanent(service.settings)) return { ...new TransferStatistics().snapshot(), failedCount: 0 };
+		const result = await service.run(note, { includeExternalImages: true, statistics: aggregate, permanentConfirmed: true });
+		if (notify) {
+			if (result.uploadedCount) new Notice(`成功同步 ${result.uploadedCount} 个附件到 COS${result.failedCount > 0 ? `，${result.failedCount} 个失败` : ''}`);
+			else new Notice(result.failedCount > 0 ? `未能同步附件，${result.failedCount} 个链接失败或不受支持` : '未找到可同步的本地附件或外链图片');
+			this.notifyCleanup(result);
 		}
-
-		return { content: updated, uploadedCount, failedCount, uploadedFiles, transfers };
+		return result;
 	}
-
-	/** 把外链图片抓取后转存到 COS（跳过已是当前 COS 的链接） */
-	private async uploadExternalImageLinks(
-		note: TFile,
-		content: string,
-		links: AttachmentLink[],
-		statistics = new TransferStatistics(),
-	): Promise<UploadPhaseResult> {
-		const uploader = await this.requireUploader();
-		const context = toNoteContext(note, this.app.vault.getName());
-		const uploadedByUrl = new Map<string, UploadResult>();
-
-		const transfers: UploadResult[] = [];
-		let updated = content;
-		let uploadedCount = 0;
-		let failedCount = 0;
-
-		for (const link of links) {
-			if (!link.isExternal || !link.isImage || uploader.isCosUrl(link.path)) {
-				continue;
-			}
-
-			try {
-				let result = uploadedByUrl.get(link.path);
-				if (!result) {
-					const response = await requestUrl({
-						url: link.path,
-						method: 'GET',
-					});
-					const contentType =
-						response.headers['content-type'] || 'image/png';
-					const mimeType = (contentType.split(';')[0] ?? '').trim();
-
-					let fileName = filenameFromUrl(link.path);
-					if (!hasFileExtension(fileName)) {
-						fileName += extensionForMimeType(mimeType);
-					}
-
-					const upload = new File([response.arrayBuffer], fileName, {
-						type: mimeType,
-					});
-					result = await uploader.uploadFile(upload, context, { onPut: statistics.recordPut });
-					uploadedByUrl.set(link.path, result);
-				}
-
-				const replacement = `![${escapeMarkdownAlt(result.displayName)}](${result.url})`;
-				updated = updated.replace(link.raw, () => replacement);
-				transfers.push(result);
-				uploadedCount++;
-			} catch (error) {
-				console.error(`上传外链图片失败: ${link.path}`, error);
-				failedCount++;
-			}
-		}
-
-		return { content: updated, uploadedCount, failedCount, transfers };
+	private async downloadCosAttachmentsInNote(note: TFile): Promise<{ downloadedCount: number; failedCount: number }> {
+		const result = await (await this.syncService()).run(note, { direction: 'download' });
+		return { downloadedCount: result.downloadedCount, failedCount: result.failedCount };
 	}
-
-	/** 同步单篇笔记：本地附件 + 外链图片 → COS */
-	private async syncNoteAttachments(
-		note: TFile,
-		notify = true,
-		aggregate?: TransferStatistics,
-	): Promise<SyncStats> {
-		const statistics = new TransferStatistics(aggregate);
-		const generation = this.credentialGeneration;
-		const original = await this.app.vault.read(note);
-		const links = extractAttachmentLinks(original);
-
-		const local = await this.uploadLocalAttachmentLinks(note, original, links, statistics);
-		const external = await this.uploadExternalImageLinks(
-			note,
-			local.content,
-			links, statistics,
-		);
-
-		const uploadedCount = local.uploadedCount + external.uploadedCount;
-		const failedCount = local.failedCount + external.failedCount;
-
-		if (uploadedCount > 0) {
-			this.assertOperationActive(generation);
-			await this.app.vault.modify(note, external.content);
-			for (const result of [...local.transfers, ...external.transfers]) statistics.recordCommitted(result);
-			// 链接已成功写回笔记后才删除本地文件
-			this.assertOperationActive(generation);
-			await this.deleteLocalAttachments(local.uploadedFiles);
-			if (notify) {
-				new Notice(
-					`成功同步 ${uploadedCount} 个附件到 COS${failedCount > 0 ? `，${failedCount} 个失败` : ''}`,
-				);
-			}
-		} else if (notify) {
-			new Notice(
-				failedCount > 0
-					? `未能同步附件，${failedCount} 个链接失败或不受支持`
-					: '未找到可同步的本地附件或外链图片',
-			);
-		}
-
-		return { ...statistics.snapshot(), uploadedCount, failedCount };
-	}
-
-	private async syncAllVaultAttachments(): Promise<void> {
-		const notes = this.app.vault
-			.getMarkdownFiles()
-			.filter((note) => !note.name.endsWith(BACKUP_FILE_SUFFIX));
-
-		let uploaded = 0;
-		let failedLinks = 0;
-		let failedNotes = 0;
-		const statistics = new TransferStatistics();
-
-		new Notice(`开始批量同步 ${notes.length} 篇笔记中的附件…`);
-		for (const note of notes) {
-			try {
-				const stats = await this.syncNoteAttachments(note, false, statistics);
-				uploaded += stats.uploadedCount;
-				failedLinks += stats.failedCount;
-			} catch (error) {
-				console.error(`批量同步笔记失败: ${note.path}`, error);
-				failedNotes++;
-			}
-		}
-
-		const totals = statistics.snapshot();
-		new Notice(
-			`批量附件同步完成：成功改链 ${uploaded} 个引用，主桶新建 ${totals.uploadedObjectCount} 个对象，复用 ${totals.dedupedCount} 个资源（${totals.dedupedReferenceCount} 个引用），备份警告 ${totals.backupWarningCount} 个引用${failedLinks > 0 ? `，${failedLinks} 个链接失败` : ''}${failedNotes > 0 ? `，${failedNotes} 篇笔记处理失败` : ''}`,
-		);
-	}
-
-	private async downloadAllCosAttachments(): Promise<void> {
-		const notes = this.app.vault.getMarkdownFiles();
-
-		let downloaded = 0;
-		let failedFiles = 0;
-		let failedNotes = 0;
-
-		new Notice(`开始从 COS 下载 ${notes.length} 篇笔记中的附件…`);
-		for (const note of notes) {
-			try {
-				const stats = await this.downloadCosAttachmentsInNote(note);
-				downloaded += stats.downloadedCount;
-				failedFiles += stats.failedCount;
-			} catch (error) {
-				console.error(`批量下载笔记附件失败: ${note.path}`, error);
-				failedNotes++;
-			}
-		}
-
-		new Notice(
-			`批量下载完成：下载 ${downloaded} 个附件${failedFiles > 0 ? `，${failedFiles} 个失败` : ''}${failedNotes > 0 ? `，${failedNotes} 篇笔记处理失败` : ''}`,
-		);
-	}
-
-	private async downloadCosAttachmentsInNote(
-		note: TFile,
-	): Promise<{ downloadedCount: number; failedCount: number }> {
-		const uploader = await this.ensureUploader();
-
-		const generation = this.credentialGeneration;
-		const original = await this.app.vault.read(note);
-		const cosLinks = extractAttachmentLinks(original).filter(
-			(link) => link.isExternal && uploader.isCosUrl(link.path),
-		);
-		const savedByUrl = new Map<string, TFile>();
-
-		let updated = original;
-		let downloadedCount = 0;
-		let failedCount = 0;
-
-		for (const link of cosLinks) {
-			try {
-				let saved = savedByUrl.get(link.path);
-				if (!saved) {
-					const key = uploader.getObjectKeyFromUrl(link.path);
-					if (!key) throw new Error('无法解析 COS 对象路径');
-
-					const data = await uploader.downloadObject(key);
-					const localPath =
-						await this.app.fileManager.getAvailablePathForAttachment(
-							sanitizeFileName(filenameFromUrl(link.path)),
-							note.path,
-						);
-					this.assertOperationActive(generation);
-					saved = await this.app.vault.createBinary(localPath, data.bytes);
-					savedByUrl.set(link.path, saved);
-				}
-
-				const linktext = this.app.metadataCache.fileToLinktext(
-					saved,
-					note.path,
-				);
-				const replacement = buildLocalAttachmentLink(link, saved, linktext);
-				updated = updated.replace(link.raw, () => replacement);
-				downloadedCount++;
-			} catch (error) {
-				console.error(`下载 COS 附件失败: ${link.path}`, error);
-				failedCount++;
-			}
-		}
-
-		if (updated !== original) {
-			this.assertOperationActive(generation);
-			await this.app.vault.modify(note, updated);
-		}
-		return { downloadedCount, failedCount };
-	}
-
-	// ---------------------------------------------------------------------
-	// 本地附件清理 / 新附件自动上传
-	// ---------------------------------------------------------------------
-
-	private async deleteLocalAttachments(files: TFile[]): Promise<void> {
-		if (!this.settings.deleteLocalAfterUpload) return;
-		for (const file of files) {
-			await this.safelyDeleteLocalAttachment(file);
-		}
-	}
-
 	private async safelyDeleteLocalAttachment(file: TFile): Promise<void> {
-		// 双重防呆：绝不删除 Markdown 笔记
-		if (file.extension === 'md') {
-			console.warn('安全保护拦截：禁止删除 Markdown 文件:', file.path);
-			return;
-		}
-		try {
-			// 遵循用户在 Obsidian 中设置的删除偏好（系统废纸篓 / 库内 .trash / 永久删除）
-			await this.app.fileManager.trashFile(file);
-		} catch (error) {
-			console.error(`删除本地附件失败: ${file.path}`, error);
-		}
+		if (file.extension.toLowerCase() === 'md') console.warn('安全保护拦截：禁止删除 Markdown 文件:', file.path);
+		// 无已提交引用和原字节证明的旧调用不具备删除资格。
 	}
 
 	/**
 	 * 新附件出现后延迟检查：Obsidian 先创建文件、稍后才写入笔记链接，
 	 * 因此最多重试几次等待链接出现，再自动上传。
 	 */
-	private scheduleAutoUpload(file: TFile, attempt = 0): void {
+	private scheduleAutoUpload(file: TFile, attempt = 0, originalNote?: TFile): void {
+		for (const [path, until] of this.downloadPaths) if (until < Date.now()) this.downloadPaths.delete(path);
+		if (this.downloadPaths.has(file.path)) return;
 		if (this.isLocked() && !this.settings.manualUploadMode && this.isUploadableAttachment(file)) {
 			const note = this.app.workspace.getActiveFile();
 			if (note?.extension === 'md') this.pendingLockedUploads.set(file.path, note.path);
@@ -863,11 +554,13 @@ export default class TencentCosPlugin extends Plugin {
 			return;
 		}
 
+		const note = originalNote ?? this.app.workspace.getActiveFile();
+		if (!note || note.extension.toLowerCase() !== 'md') return;
 		const existing = this.pendingAutoUploads.get(file.path);
 		if (existing !== undefined) window.clearTimeout(existing);
 
 		const timer = window.setTimeout(() => {
-			void this.runAutoUpload(file, attempt);
+			void this.runAutoUpload(file, attempt, note);
 		}, AUTO_UPLOAD_DELAY_MS);
 		this.pendingAutoUploads.set(file.path, timer);
 	}
@@ -889,28 +582,23 @@ export default class TencentCosPlugin extends Plugin {
 			);
 
 			if (link) {
-				const generation = this.credentialGeneration;
-				const result = await this.uploadLocalAttachmentLinks(
-					note,
-					content,
-					[link],
-				);
-				if (result.uploadedCount > 0) {
-					this.assertOperationActive(generation);
-					await this.app.vault.modify(note, result.content);
-					this.assertOperationActive(generation);
-					await this.deleteLocalAttachments(result.uploadedFiles);
-					new Notice(`已自动上传附件：${file.name}`);
+				if (shouldExcludeNote(this.app, note, this.settings, content).excluded) return;
+				const service = await this.syncService();
+				if (service.settings.deleteLocalAfterUpload && service.settings.deleteMode === 'permanent') {
+					if (!this.permanentModeConfirmed && !await this.confirmPermanent(service.settings)) return;
+					new Notice('本次自动上传按永久删除策略执行；仅清理已校验且已改链、没有剩余引用的源文件');
 				}
-				return;
+				const result = await service.run(note, { sourcePath: file.path, permanentConfirmed: true });
+				if (result.uploadedCount > 0) new Notice(`已自动上传附件：${file.name}`);
+				this.notifyCleanup(result); return;
 			}
 		} catch (error) {
 			console.error(`自动上传附件失败: ${file.path}`, error);
 			return;
 		}
 
-		if (!originalNote && attempt < AUTO_UPLOAD_MAX_RETRIES) {
-			this.scheduleAutoUpload(file, attempt + 1);
+		if (attempt < AUTO_UPLOAD_MAX_RETRIES) {
+			this.scheduleAutoUpload(file, attempt + 1, note);
 		}
 	}
 }

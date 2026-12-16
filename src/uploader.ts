@@ -1,4 +1,4 @@
-import { CosClient, CosRequestError, type CosTarget, type RequestAdapter } from './cos-client';
+import { requestAdapter, CosClient, CosRequestError, type CosTarget, type RequestAdapter } from './cos-client';
 import { parseConfiguredCosUrl } from './domain-policy';
 import { DedupeIndex, scopeId, type IndexedTransfer } from './dedupe-index';
 import { ImagePipeline } from './image-pipeline';
@@ -7,7 +7,10 @@ import { ObjectVerifier, verifyDownloadedBytes } from './object-verifier';
 import type { Credentials, DownloadResult, NoteContext, PreparedAsset, TargetRole, TencentCosSettings, UploadResult } from './types';
 import { stripExtension } from './utils';
 
+import type { RequestLimiter } from './operation-control';
+
 export interface UploadOptions {
+	requestLimiter?: RequestLimiter;
 	signal?: AbortSignal;
 	onPut?: (target: TargetRole) => void;
 }
@@ -21,13 +24,27 @@ export interface UploaderDependencies {
 
 /** 最终字节只准备一次，主备共享；配置与两组凭据在异步处理前冻结。 */
 export class TencentCosUploader {
-	private readonly noteCounters = new Map<string, number>();
+	private noteCounters = new Map<string, number>();
 	private readonly index: DedupeIndex;
 	constructor(private readonly settings: TencentCosSettings, private readonly dependencies: UploaderDependencies = {}) {
 		const credentials = this.credentials();
 		if (!credentials.secretId || !credentials.secretKey) throw new Error('请先配置腾讯云 SecretId 和 SecretKey');
 		this.index = dependencies.index ?? new DedupeIndex(undefined, undefined, dependencies.warn);
 	}
+	/** 固定一次操作的设置和凭据，跨篇 worker 不读取后续设置草稿。 */
+	snapshot(): TencentCosUploader {
+		const settings = { ...this.settings };
+		const primary = this.credentials();
+		let backup: Credentials | undefined, backupError: Error | undefined;
+		try { if (settings.enableBackupBucket) backup = this.credentials('backup', settings); } catch (error) { backupError = error instanceof Error ? error : new Error('备份凭据无效'); }
+		const frozen = new TencentCosUploader(settings, { ...this.dependencies, index: this.index, credentials: role => {
+			if (role === 'backup') { if (backupError) throw backupError; return { ...(backup ?? primary) }; }
+			return { ...primary };
+		} });
+		frozen.noteCounters = this.noteCounters;
+		return frozen;
+	}
+
 	private credentials(role: TargetRole = 'primary', settings = this.settings): Credentials {
 		if (this.dependencies.credentials) return { ...this.dependencies.credentials(role) };
 		if (role === 'backup' && (settings.backupSecretId || settings.backupSecretKey || settings.backupSecretKeyEncrypted)) {
@@ -36,8 +53,9 @@ export class TencentCosUploader {
 		}
 		return { secretId: settings.secretId, secretKey: settings.secretKey };
 	}
-	private client(settings: CosTarget = { ...this.settings }, warnings?: string[], credentials = this.credentials()): CosClient {
-		return new CosClient(settings, credentials, this.dependencies.request, (message) => {
+	private client(settings: CosTarget = { ...this.settings }, warnings?: string[], credentials = this.credentials(), limiter?: RequestLimiter): CosClient {
+		const request = this.dependencies.request ?? requestAdapter;
+		return new CosClient(settings, credentials, limiter ? params => limiter.run(() => request(params)) : request, (message) => {
 			warnings?.push(message); this.dependencies.warn?.(message);
 		});
 	}
@@ -95,7 +113,7 @@ export class TencentCosUploader {
 		const asset = await (this.dependencies.imagePipeline ?? new ImagePipeline()).prepare(file, settings, options.signal);
 		const warnings = [...asset.warnings];
 		for (const message of warnings) this.dependencies.warn?.(message);
-		const client = this.client(settings, warnings, credentials);
+		const client = this.client(settings, warnings, credentials, options.requestLimiter);
 		const upload = () => {
 			const relative = this.relativeKey(asset, settings, note);
 			return this.put(client, asset, relative, settings.verifyAfterUpload, 'primary', { ...options, beforePrimaryPut: () => {
@@ -107,7 +125,7 @@ export class TencentCosUploader {
 		if (settings.enableBackupBucket) {
 			try {
 				if (backupError) throw backupError;
-				const target = backupTarget!, backupClient = this.client(target, warnings, backupCredentials);
+				const target = backupTarget!, backupClient = this.client(target, warnings, backupCredentials, options.requestLimiter);
 				let transferred: IndexedTransfer;
 				if (scopeId(target) === scopeId(settings)) {
 					await new ObjectVerifier(client).verifyUploadedObject(primary.object.key, asset);
@@ -136,9 +154,9 @@ export class TencentCosUploader {
 		return this.signObjectUrl([sanitizeObjectPath(this.settings.prefix), relativeKey].filter(Boolean).join('/'));
 	}
 	signObjectUrl(key: string): Promise<string> { return this.client().signObjectUrl(key); }
-	async downloadObject(key: string): Promise<DownloadResult> {
+	async downloadObject(key: string, options: UploadOptions = {}): Promise<DownloadResult> {
 		const settings = { ...this.settings };
-		const response = await this.client(settings).getObject(key);
+		const response = await this.client(settings, undefined, this.credentials(), options.requestLimiter).getObject(key);
 		if (response.status !== 200) throw new Error(`COS 下载失败 [HTTP ${response.status}]`);
 		return verifyDownloadedBytes(response, settings.verifyAfterUpload);
 	}

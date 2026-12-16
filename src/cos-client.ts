@@ -60,7 +60,7 @@ export class CosRequestError extends Error {
 		super(httpStatus === undefined ? `COS ${stage}失败：网络请求异常` : `COS ${stage}失败 [HTTP ${httpStatus}]`);
 	}
 }
-const requestAdapter: RequestAdapter = async (params) => {
+export const requestAdapter: RequestAdapter = async (params) => {
 	const result = await requestUrl({ ...params, throw: false });
 	return { status: result.status, headers: normalizeHeaders(result.headers), bytes: result.arrayBuffer };
 };

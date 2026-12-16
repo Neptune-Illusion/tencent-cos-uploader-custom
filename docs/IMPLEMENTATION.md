@@ -1,4 +1,50 @@
-# 阶段 4–5 实施记录（当前）
+# 阶段 6–7 实施记录（当前）
+
+本轮阶段编号以本次工单明确的范围为准：阶段 6 为共享解析/resolve、NoteSyncService、NoteTransaction、FR-06/07 与全部旧上传/下载入口；阶段 7 为 FR-03 批量预演、调度、进度、取消与报告。`DESIGN.md` 第 6 节原表格的提交编号不同；阶段 1–5 已完成，以下保留其历史记录。
+
+## FR → 实现与测试
+
+| 覆盖 | 实现文件 | 对应测试 |
+| --- | --- | --- |
+| 共享位置解析、保护代码/注释、平衡与转义括号、复杂 wiki 子路径、严格文件身份解析 | `src/attachment-links.ts`、`src/attachment-resolver.ts` | `tests/attachment-links.test.ts`、`tests/note-committer.test.ts`、`tests/attachment-cleanup.test.ts`、`tests/plugin-stage67.test.ts` |
+| FR-03 单篇顺序、跨入口 notePath 锁、偏移替换、process/编辑器 transaction、落盘确认与冲突保护 | `src/note-transaction.ts`、`src/note-sync-service.ts`、`src/main.ts` | `tests/note-committer.test.ts`、`tests/plugin-editor.test.ts`、`tests/plugin-sync.test.ts`、`tests/plugin-integrity.test.ts`、`tests/plugin-stage67.test.ts` |
+| FR-06 关闭/trash/permanent、确认、原字节 MD5、全库剩余引用与变更检测、Markdown 永不删除 | `src/attachment-cleanup.ts`、`src/settings.ts`、`src/main.ts` | `tests/attachment-cleanup.test.ts`、`tests/settings.test.ts`、`tests/plugin-stage67.test.ts`、原有 sync/integrity 回归 |
+| FR-07 路径段 glob、嵌套标签、当前文本/YAML、同步排除检查与延迟执行复查 | `src/exclusion-rules.ts`、`src/note-sync-service.ts`、`src/main.ts`、`src/settings.ts` | `tests/exclusion-rules.test.ts`、`tests/plugin-stage67.test.ts`、`tests/batch-runner.test.ts` |
+| FR-03 两方向只读预演、1–8 并发、主备/索引共享实际请求信号量、取消与进度 | `src/batch-runner.ts`、`src/operation-control.ts`、`src/uploader.ts`、`src/cos-client.ts`、`src/main.ts` | `tests/batch-runner.test.ts`、`tests/plugin-lifecycle.test.ts`、`tests/plugin-stage67.test.ts` |
+| FR-03 可复制失败报告、只读文本复制回退、三个预演选项、关闭结算 | `src/modal.ts`、`src/batch-runner.ts` | `tests/modal.test.ts`、`tests/plugin-stage67.test.ts` |
+
+新增源码：`attachment-resolver.ts`、`exclusion-rules.ts`、`note-transaction.ts`、`attachment-cleanup.ts`、`note-sync-service.ts`、`operation-control.ts`、`batch-runner.ts`。修改源码：`attachment-links.ts`、`main.ts`、`uploader.ts`、`cos-client.ts`、`settings.ts`、`modal.ts`。
+
+新增测试：`attachment-cleanup.test.ts`、`exclusion-rules.test.ts`、`note-committer.test.ts`、`batch-runner.test.ts`、`plugin-stage67.test.ts`，以及可变编辑器/内存库辅助 `tests/helpers/editor.ts`、`tests/helpers/sync.ts`。原有解析、设置、弹窗、sync/editor/lifecycle/integrity 场景继续保留；按新行为更新了位置字段、只读预演先扫描、目录身份歧义、事务 API 等预期，扩充 `tests/helpers/env.ts` 与三个 mock。
+
+## 执行与安全边界
+
+- 解析结果按源码位置排序并带 start/end/line，跳过 fenced code、inline code、HTML 注释；wiki 与 Markdown 共用 builder。含目录引用只接受实际路径/笔记相对路径，禁止错配另一目录同名文件；无目录 basename 回退必须唯一。支持一次百分号解码、真实锚点剥离与合法 `../` 相对路径。
+- 粘贴/拖拽共用资产上传与笔记事务；选中本地链接、create、右键单篇与两方向批量共用 `NoteSyncService.run()`。选区固定原始范围/文本，提交时检查原选区与笔记身份；自动 create 固定触发时笔记，重试期间切换活动文件不会串写。
+- 笔记锁覆盖权威快照、传输与提交。闭合笔记使用 `vault.process()` 比较当前文本；打开笔记使用编辑器文本，拒绝不同内容的多个视图，所有成功项一次 `editor.transaction()` 后调用公开 `view.save()`，复读确认落盘。失败项逐字保留；无成功项不写入。保存失败不回滚用户的新编辑、不删除源文件。
+- 删除只接收已提交成功项。按本轮“只删已校验成功文件”的要求，`verification='skipped'` 可按已有开关改链，但不具备删除资格；预演明确说明未校验源文件保留。源摘要绑定处理前字节，复查源 MD5、当前文件、全库 Markdown（包括排除/备份笔记和未保存编辑器）剩余引用、扫描期间的库/编辑器变更。无法证明安全则保留并报告；批量所有 worker 收尾后统一清理，每个源路径只清理一次。
+- trash 使用 `fileManager.trashFile()`；permanent 使用 `vault.delete(file, true)`。设置切换与单篇执行明确确认不可恢复；批量“开始执行”确认同一策略快照。导入的永久模式本设备首次自动执行需确认，随后提示执行策略；`.md`/`.MD` 无论上传白名单还是下载暂存回滚都不能删除。
+- FR-07 不缓存正文扫描结果，始终读取当前文本或同步缓存，因此规则变更、未保存编辑、标签变化不会使用陈旧解析。正文排除代码/注释，frontmatter 使用 Obsidian `parseYaml()`；YAML 异常/缓存不确定时保留默认粘贴/拖拽，不先拦截再丢文件。上传计划与执行复查，下载及引用保护不应用上传排除。
+- 两个旧批量命令 id 保留。计划只读笔记/元数据，不上传、下载对象、读附件字节、建索引、创建文件、写笔记、删除或增长 counter。展示本地/COS/外链引用、唯一资源估计、已知字节、未知体量、规则排除与备份跳过数、校验/备份/删除策略；不计算最终处理字节时去重命中明确为未知。加密配置为预演解锁时抑制暂缓 create 的自动恢复，保证仅预演没有写入副作用。
+- 预演支持“开始执行/仅预演/取消”，关闭视为取消。配置与凭据冻结供确认和执行共用；实际执行读取最新笔记，引用数量变化后更新总数。重复启动不叠加任务，并可重新打开在途进度窗口。
+- 笔记 worker 并发及真实网络请求共享 1–8 上限，主/备 PUT、HEAD/GET、索引页与外链 GET 都占实际请求槽位，跨关键链不持有网络槽位等待嵌套请求。篇内按源码顺序，重复成功或失败的源文件/完整对象在本篇复用结果。保留上传器会话 counter 和索引共享。
+- 进度约 150 ms 节流，扫描每 50 篇让出事件循环。取消立即停止新篇、新引用与索引新页，已开始主/备/校验链允许收尾；已准备成功项每篇一次提交，其余计取消，不再开始删除。卸载/锁定/凭据变化另外通过 generation 禁止新的提交和删除；不能物理中止 `requestUrl` 已发送的请求。
+- 下载验证后才创建附件，拒绝覆盖现有路径；按完整对象 key 合并不同签名 URL。create 抑制路径提前登记并短期保留，以覆盖异步创建事件。提交失败只尝试回收本操作新建、字节未变且没有引用的暂存附件，不能证明则保留路径并报告。
+- 引用成功只在落盘后统计；对象 PUT、经验证去重、备份警告、未提交主桶对象、读取/处理失败笔记、清理警告分别报告。失败包含笔记路径/行号、raw/key、阶段、HTTP 状态与原因，复制时剔除 URL 签名 query/敏感字段。剪贴板失败可选择只读文本框手动复制。失败/取消引用原文保留，重跑自然恢复；备份 warn 已远程化链接仍需按失败 key 针对性补备份。
+
+## 验证与后续衔接
+
+- 正式依赖环境 `pnpm test`：**26 个文件、582 个测试全部通过**，在原有 469 个场景基础上新增 113 个测试。包含 600 篇/2000 引用模拟规模、并发 1/3/8 主备请求峰值、索引取消、在途/提交时取消、统计守恒、复杂 wiki 全链路、选区移动、跨视图/源文件变化、暂存回滚、复制回退与加密只读预演。
+- `pnpm exec tsc --noEmit --skipLibCheck` 通过；`pnpm exec eslint src tests` **0 error**，30 个界面大小写、最低版本兼容 API 和历史测试 Node API 等 warning；`git diff --check` 通过。
+- 按现有 esbuild 的 bundle/external/ES2021/CJS/minify 生产参数构建成功，输出 `/private/tmp/tencent-cos-stage67-main.js`（约 282 KiB）；metafile 的运行时 external import 只有 `obsidian`。没有运行会覆盖仓库 `main.js` 的 `pnpm build`。工作区启动时已有的 `main.js` 改动保留原样。
+- 未安装依赖；未修改 manifest/version、README、package/lockfile；未提交、部署或访问真实 Obsidian 库/COS。真实 requestUrl 物理取消、Obsidian 多视图同步/落盘事件、系统回收站、永久删除与移动端峰值内存仍需后续 Hermes 真机验收，mock 不替代这些平台行为。
+- FR-11 后续可直接调用 `NoteSyncService.run(note, {mode: 'images-only', includeExternalImages: false})` 接入当前笔记图片命令；本轮按明确范围保留该服务参数，不提前注册新命令。
+- FR-04 后续可复用位置解析、严格 URL/对象身份、`Semaphore`、`CancelToken`、批量进度/报告。体检必须扫描包含排除/备份笔记的全部引用；确定孤儿仍需独立完整分页，不能拿预演估计或去重缓存代替。
+- 最终发布阶段再处理独立 manifest id、版本、README、正式 `pnpm build` 和部署；实现与测试不替代真实库备份后的验收。
+
+---
+
+# 阶段 4–5 实施记录（历史）
 
 本轮阶段编号沿用当前工单：阶段 4 为 FR-02；阶段 5 为 FR-09 与 FR-08。`DESIGN.md` 第 6 节表格的原编号不同，以本轮明确的 FR 范围为准。阶段 1–3 已由 Hermes 安装正式 `spark-md5`、更新 lockfile，确认原有 372 个测试和 build 通过；下方阶段 1–3 的检查记录保留为历史，不代表当前验证状态。
 
