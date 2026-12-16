@@ -245,7 +245,7 @@ describe('命令：批量同步', () => {
 		expect(app.vault.read.mock.calls.map((c) => c[0])).toEqual([a, b]);
 		expect(Notice.messages).toEqual([
 			'开始批量同步 2 篇笔记中的附件…',
-			'批量附件同步完成：上传 0 个',
+			'批量附件同步完成：成功改链 0 个引用，主桶新建 0 个对象，复用 0 个资源（0 个引用），备份警告 0 个引用',
 		]);
 	});
 
@@ -263,7 +263,7 @@ describe('命令：批量同步', () => {
 		await commandCallback(pluginMocks.addCommand, COMMAND_ID)();
 
 		expect(app.vault.read).toHaveBeenCalledTimes(2);
-		expect(Notice.messages.at(-1)).toBe('批量附件同步完成：上传 0 个，1 篇笔记处理失败');
+		expect(Notice.messages.at(-1)).toBe('批量附件同步完成：成功改链 0 个引用，主桶新建 0 个对象，复用 0 个资源（0 个引用），备份警告 0 个引用，1 篇笔记处理失败');
 	});
 });
 

@@ -17,6 +17,8 @@ import { ImageResizer } from './image-resizer';
 import { escapeMarkdownAlt } from './naming';
 import { confirmOperation, requestMasterPassword } from './modal';
 import { CredentialVault } from './credential-vault';
+import { DedupeIndex } from './dedupe-index';
+import { TransferStatistics } from './transfer-statistics';
 import { normalizeSettings, SettingsStore } from './settings-store';
 import { TencentCosSettingTab } from './settings';
 import {
@@ -45,7 +47,9 @@ const UPLOADER_NOT_READY = 'COS 上传器未初始化，请检查配置';
 const BACKUP_FILE_SUFFIX = '-backup.md';
 
 /** 单次上传阶段的结果（附带内容替换和已上传的本地文件） */
-interface UploadPhaseResult extends SyncStats {
+interface UploadPhaseResult {
+	uploadedCount: number; failedCount: number;
+	transfers: UploadResult[];
 	content: string;
 }
 
@@ -68,6 +72,7 @@ export default class TencentCosPlugin extends Plugin {
 	uploader: TencentCosUploader | null = null;
 
 	private settingsStore: SettingsStore | null = null;
+	private dedupeIndex: DedupeIndex | null = null;
 	credentialVault: CredentialVault | null = null;
 	private readonly pendingLockedUploads = new Map<string, string>();
 	private unloaded = false;
@@ -104,6 +109,7 @@ export default class TencentCosPlugin extends Plugin {
 	}
 
 	override onunload(): void {
+		void this.dedupeIndex?.flush();
 		this.unloaded = true;
 		this.lockCredentials();
 		this.pendingLockedUploads.clear();
@@ -184,7 +190,12 @@ export default class TencentCosPlugin extends Plugin {
 	}
 	private createUploader(): TencentCosUploader {
 		const { vault } = this.services();
-		return new TencentCosUploader(this.settings, { credentials: () => vault.getCredentials(), warn: (message) => new Notice(message) });
+		const directory = this.manifest.dir ?? `${this.app.vault.configDir ?? '.obsidian'}/plugins/${this.manifest.id ?? 'tencent-cos-uploader-custom'}`;
+		this.dedupeIndex ??= new DedupeIndex(this.app.vault.adapter, `${directory}/cos-index.v1.json`, (message) => new Notice(message));
+		return new TencentCosUploader(this.settings, { credentials: (role) => vault.getCredentials(role), index: this.dedupeIndex, warn: (message) => new Notice(message) });
+	}
+	async rebuildDedupeIndex(): Promise<void> {
+		await (await this.ensureUploader('重建去重索引')).rebuildDedupeIndex();
 	}
 	private isConfigured(): boolean {
 		const { secretId, secretKey, bucket, region, encryptSecretKey, secretKeyEncrypted } = this.settings;
@@ -558,12 +569,14 @@ export default class TencentCosPlugin extends Plugin {
 		note: TFile,
 		content: string,
 		links: AttachmentLink[],
+		statistics = new TransferStatistics(),
 	): Promise<LocalUploadPhaseResult> {
 		const uploader = await this.requireUploader();
 		const context = toNoteContext(note, this.app.vault.getName());
 		const uploadedByPath = new Map<string, UploadResult>();
 		const uploadedFiles: TFile[] = [];
 
+		const transfers: UploadResult[] = [];
 		let updated = content;
 		let uploadedCount = 0;
 		let failedCount = 0;
@@ -582,13 +595,14 @@ export default class TencentCosPlugin extends Plugin {
 					const upload = new File([data], file.name.replace(/\s/g, ''), {
 						type: getMimeType(file.extension),
 					});
-					result = await uploader.uploadFile(upload, context);
+					result = await uploader.uploadFile(upload, context, { onPut: statistics.recordPut });
 					uploadedByPath.set(file.path, result);
 					uploadedFiles.push(file);
 				}
 
 				const replacement = buildRemoteAttachmentLink(link, file, result);
 				updated = updated.replace(link.raw, () => replacement);
+				transfers.push(result);
 				uploadedCount++;
 			} catch (error) {
 				console.error(`上传附件失败: ${link.path}`, error);
@@ -596,7 +610,7 @@ export default class TencentCosPlugin extends Plugin {
 			}
 		}
 
-		return { content: updated, uploadedCount, failedCount, uploadedFiles };
+		return { content: updated, uploadedCount, failedCount, uploadedFiles, transfers };
 	}
 
 	/** 把外链图片抓取后转存到 COS（跳过已是当前 COS 的链接） */
@@ -604,11 +618,13 @@ export default class TencentCosPlugin extends Plugin {
 		note: TFile,
 		content: string,
 		links: AttachmentLink[],
+		statistics = new TransferStatistics(),
 	): Promise<UploadPhaseResult> {
 		const uploader = await this.requireUploader();
 		const context = toNoteContext(note, this.app.vault.getName());
 		const uploadedByUrl = new Map<string, UploadResult>();
 
+		const transfers: UploadResult[] = [];
 		let updated = content;
 		let uploadedCount = 0;
 		let failedCount = 0;
@@ -637,12 +653,13 @@ export default class TencentCosPlugin extends Plugin {
 					const upload = new File([response.arrayBuffer], fileName, {
 						type: mimeType,
 					});
-					result = await uploader.uploadFile(upload, context);
+					result = await uploader.uploadFile(upload, context, { onPut: statistics.recordPut });
 					uploadedByUrl.set(link.path, result);
 				}
 
 				const replacement = `![${escapeMarkdownAlt(result.displayName)}](${result.url})`;
 				updated = updated.replace(link.raw, () => replacement);
+				transfers.push(result);
 				uploadedCount++;
 			} catch (error) {
 				console.error(`上传外链图片失败: ${link.path}`, error);
@@ -650,23 +667,25 @@ export default class TencentCosPlugin extends Plugin {
 			}
 		}
 
-		return { content: updated, uploadedCount, failedCount };
+		return { content: updated, uploadedCount, failedCount, transfers };
 	}
 
 	/** 同步单篇笔记：本地附件 + 外链图片 → COS */
 	private async syncNoteAttachments(
 		note: TFile,
 		notify = true,
+		aggregate?: TransferStatistics,
 	): Promise<SyncStats> {
+		const statistics = new TransferStatistics(aggregate);
 		const generation = this.credentialGeneration;
 		const original = await this.app.vault.read(note);
 		const links = extractAttachmentLinks(original);
 
-		const local = await this.uploadLocalAttachmentLinks(note, original, links);
+		const local = await this.uploadLocalAttachmentLinks(note, original, links, statistics);
 		const external = await this.uploadExternalImageLinks(
 			note,
 			local.content,
-			links,
+			links, statistics,
 		);
 
 		const uploadedCount = local.uploadedCount + external.uploadedCount;
@@ -675,6 +694,7 @@ export default class TencentCosPlugin extends Plugin {
 		if (uploadedCount > 0) {
 			this.assertOperationActive(generation);
 			await this.app.vault.modify(note, external.content);
+			for (const result of [...local.transfers, ...external.transfers]) statistics.recordCommitted(result);
 			// 链接已成功写回笔记后才删除本地文件
 			this.assertOperationActive(generation);
 			await this.deleteLocalAttachments(local.uploadedFiles);
@@ -691,7 +711,7 @@ export default class TencentCosPlugin extends Plugin {
 			);
 		}
 
-		return { uploadedCount, failedCount };
+		return { ...statistics.snapshot(), uploadedCount, failedCount };
 	}
 
 	private async syncAllVaultAttachments(): Promise<void> {
@@ -702,11 +722,12 @@ export default class TencentCosPlugin extends Plugin {
 		let uploaded = 0;
 		let failedLinks = 0;
 		let failedNotes = 0;
+		const statistics = new TransferStatistics();
 
 		new Notice(`开始批量同步 ${notes.length} 篇笔记中的附件…`);
 		for (const note of notes) {
 			try {
-				const stats = await this.syncNoteAttachments(note, false);
+				const stats = await this.syncNoteAttachments(note, false, statistics);
 				uploaded += stats.uploadedCount;
 				failedLinks += stats.failedCount;
 			} catch (error) {
@@ -715,8 +736,9 @@ export default class TencentCosPlugin extends Plugin {
 			}
 		}
 
+		const totals = statistics.snapshot();
 		new Notice(
-			`批量附件同步完成：上传 ${uploaded} 个${failedLinks > 0 ? `，${failedLinks} 个链接失败` : ''}${failedNotes > 0 ? `，${failedNotes} 篇笔记处理失败` : ''}`,
+			`批量附件同步完成：成功改链 ${uploaded} 个引用，主桶新建 ${totals.uploadedObjectCount} 个对象，复用 ${totals.dedupedCount} 个资源（${totals.dedupedReferenceCount} 个引用），备份警告 ${totals.backupWarningCount} 个引用${failedLinks > 0 ? `，${failedLinks} 个链接失败` : ''}${failedNotes > 0 ? `，${failedNotes} 篇笔记处理失败` : ''}`,
 		);
 	}
 

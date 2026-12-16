@@ -3,6 +3,7 @@
  * 不应真的触达 COS SDK。
  */
 import { vi } from 'vitest';
+import type { UploadOptions } from '../../src/uploader';
 
 export class TencentCosUploader {
 	static instances: TencentCosUploader[] = [];
@@ -20,15 +21,16 @@ export class TencentCosUploader {
 		TencentCosUploader.connectionGate = null;
 	}
 
-	uploadFile = vi.fn((file: File, _note?: unknown) =>
-		Promise.resolve({
+	uploadFile = vi.fn((file: File, _note?: unknown, options?: UploadOptions) => {
+		options?.onPut?.('primary');
+		return Promise.resolve({
 			url: `https://cos/${file.name}`,
 			displayName: file.name.replace(/\.[^.]+$/, ''),
 			object: { bucket: 'b-125', region: 'ap-guangzhou', prefix: '', key: file.name, relativeKey: file.name },
 			md5: '00000000000000000000000000000000', size: file.size, source: 'uploaded' as const,
 			verification: 'verified' as const, backup: { status: 'disabled' as const }, warnings: [],
-		}),
-	);
+		});
+	});
 	testConnection = vi.fn(
 		() =>
 			TencentCosUploader.connectionGate ??

@@ -39,7 +39,7 @@ describe('syncNoteAttachments：本地附件', () => {
 
 		const stats = await internals.syncNoteAttachments(note);
 
-		expect(stats).toEqual({ uploadedCount: 1, failedCount: 0 });
+		expect(stats).toMatchObject({ uploadedCount: 1, failedCount: 0 });
 		expect(app.vault.modify).toHaveBeenCalledWith(
 			note,
 			'前\n![pic*300](https://cos/pic.png)\n后',
@@ -79,7 +79,7 @@ describe('syncNoteAttachments：本地附件', () => {
 
 		const stats = await internals.syncNoteAttachments(note);
 
-		expect(stats).toEqual({ uploadedCount: 0, failedCount: 0 });
+		expect(stats).toMatchObject({ uploadedCount: 0, failedCount: 0 });
 		expect(uploader.uploadFile).not.toHaveBeenCalled();
 		expect(app.vault.modify).not.toHaveBeenCalled();
 		expect(Notice.messages).toEqual(['未找到可同步的本地附件或外链图片']);
@@ -101,7 +101,7 @@ describe('syncNoteAttachments：本地附件', () => {
 
 		const stats = await internals.syncNoteAttachments(note);
 
-		expect(stats).toEqual({ uploadedCount: 0, failedCount: 0 });
+		expect(stats).toMatchObject({ uploadedCount: 0, failedCount: 0 });
 	});
 
 	it('上传失败：计入失败、笔记不变、不删除本地文件', async () => {
@@ -113,7 +113,7 @@ describe('syncNoteAttachments：本地附件', () => {
 
 		const stats = await internals.syncNoteAttachments(note);
 
-		expect(stats).toEqual({ uploadedCount: 0, failedCount: 1 });
+		expect(stats).toMatchObject({ uploadedCount: 0, failedCount: 1 });
 		expect(app.vault.modify).not.toHaveBeenCalled();
 		expect(app.fileManager.trashFile).not.toHaveBeenCalled();
 		expect(Notice.messages).toEqual(['未能同步附件，1 个链接失败或不受支持']);
@@ -130,7 +130,7 @@ describe('syncNoteAttachments：本地附件', () => {
 
 		const stats = await internals.syncNoteAttachments(note);
 
-		expect(stats).toEqual({ uploadedCount: 1, failedCount: 1 });
+		expect(stats).toMatchObject({ uploadedCount: 1, failedCount: 1 });
 		expect(contents.get(note)).toBe('![[pic.png]] ![other](https://cos/other.png)');
 		expect(Notice.messages).toEqual(['成功同步 1 个附件到 COS，1 个失败']);
 	});
@@ -200,7 +200,7 @@ describe('syncNoteAttachments：上传后删除本地附件', () => {
 		app.fileManager.trashFile.mockRejectedValueOnce(new Error('locked'));
 		contents.set(note, '![[pic.png]]');
 
-		await expect(internals.syncNoteAttachments(note)).resolves.toEqual({
+		await expect(internals.syncNoteAttachments(note)).resolves.toMatchObject({
 			uploadedCount: 1,
 			failedCount: 0,
 		});
@@ -267,7 +267,7 @@ describe('syncNoteAttachments：外链图片', () => {
 
 		expect(requestUrl).not.toHaveBeenCalled();
 		expect(uploader.uploadFile).not.toHaveBeenCalled();
-		expect(stats).toEqual({ uploadedCount: 0, failedCount: 0 });
+		expect(stats).toMatchObject({ uploadedCount: 0, failedCount: 0 });
 	});
 
 	it('同一外链出现多次：只抓取并上传一次', async () => {
@@ -289,7 +289,7 @@ describe('syncNoteAttachments：外链图片', () => {
 
 		const stats = await internals.syncNoteAttachments(note);
 
-		expect(stats).toEqual({ uploadedCount: 0, failedCount: 1 });
+		expect(stats).toMatchObject({ uploadedCount: 0, failedCount: 1 });
 		expect(contents.get(note)).toBe('![x](https://example.com/x.png)');
 	});
 
@@ -300,7 +300,7 @@ describe('syncNoteAttachments：外链图片', () => {
 
 		const stats = await internals.syncNoteAttachments(note);
 
-		expect(stats).toEqual({ uploadedCount: 2, failedCount: 0 });
+		expect(stats).toMatchObject({ uploadedCount: 2, failedCount: 0 });
 		expect(app.vault.modify).toHaveBeenCalledTimes(1);
 		expect(contents.get(note)).toBe('![pic](https://cos/pic.png) ![y](https://cos/y.png)');
 	});

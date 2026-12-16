@@ -12,11 +12,36 @@ export interface ObjectResponse {
 	bytes: ArrayBuffer;
 }
 export interface PutReceipt extends ObjectResponse { key: string; size: number }
+export interface ListedObject { key: string; size: number; etag?: string }
+export interface ObjectsPage { objects: ListedObject[]; truncated: boolean; nextMarker?: string }
+
+/** 使用 SDK 自带 XML 解析器（浏览器可用），保留 key 中的实体、中文和空格。 */
+export function parseObjectsPage(bytes: ArrayBuffer): ObjectsPage {
+	const xml = new TextDecoder().decode(bytes);
+	const sdk = COS as unknown as { util: { xml2json(xml: string): unknown } };
+	const parsed = sdk.util.xml2json(xml);
+	const child = (value: unknown, name: string): unknown => {
+		if (!value || typeof value !== 'object') return undefined;
+		const entry = Object.entries(value).find(([key]) => key.split(':').pop() === name);
+		return entry?.[1];
+	};
+	const root = child(parsed, 'ListBucketResult');
+	const truncated = child(root, 'IsTruncated');
+	if (truncated !== 'true' && truncated !== 'false' && truncated !== true && truncated !== false) throw new Error('COS 列举响应无效');
+	const contents = child(root, 'Contents');
+	const objects = (contents === undefined ? [] : Array.isArray(contents) ? contents : [contents]).map((item) => {
+		const key = child(item, 'Key'), size = child(item, 'Size'), etag = child(item, 'ETag');
+		if (typeof key !== 'string' || !/^\d+$/.test(String(size)) || !Number.isSafeInteger(Number(size))) throw new Error('COS 列举对象无效');
+		return { key, size: Number(size), ...(typeof etag === 'string' ? { etag } : {}) };
+	});
+	const marker = child(root, 'NextMarker');
+	return { objects, truncated: String(truncated) === 'true', nextMarker: typeof marker === 'string' && marker ? marker : undefined };
+}
 export interface ObjectTransport {
 	headObject(key: string): Promise<ObjectResponse>;
 	getObject(key: string, maximumBytes?: number): Promise<ObjectResponse>;
 }
-export type CosTarget = DomainTarget & Pick<TencentCosSettings, 'publicRead' | 'expiration'>;
+export type CosTarget = DomainTarget & Pick<TencentCosSettings, 'publicRead' | 'expiration'> & { prefix?: string };
 export type RequestAdapter = (request: RequestUrlParam) => Promise<ObjectResponse>;
 
 export function normalizeHeaders(headers: Record<string, string>): Record<string, string> {

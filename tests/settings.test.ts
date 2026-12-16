@@ -65,7 +65,7 @@ describe('display', () => {
 			'上传后删除本地附件',
 			'启用多格式文件上传',
 			'允许的文件类型',
-			'上传与下载完整性校验', '允许自定义 CDN 域名', '测试链接', '密钥加密存储',
+			'上传与下载完整性校验', '内容去重', '按 MD5 去重', '重建去重索引', '备份桶', '启用备份桶', '备份 Bucket', '备份 Region', '备份路径前缀', '备份自定义域名', '备份 Secret Id', '备份 Secret Key', '备份失败策略', '图片处理', '压缩图片', '转换 WebP', '图片质量', '最大图片宽度', '最大图片高度', '文字水印', '水印文字', '水印透明度', '水印位置', '允许自定义 CDN 域名', '测试链接', '密钥加密存储',
 			'测试上传',
 		]);
 	});
@@ -342,3 +342,27 @@ describe('FR-10 security settings', () => {
 	});
 });
 
+describe('FR-02/08/09 设置', () => {
+	it.each(['', 'NaN', '-1', '101', '1.5'])('非法图片质量 %j 不保存', async (raw) => {
+		const { plugin } = render(); await type('图片质量', raw);
+		expect(plugin.settings.imageQuality).toBe(85); expect(plugin.saveSettings).not.toHaveBeenCalled(); expect(Notice.messages).toHaveLength(1);
+	});
+	it('数值、枚举和去重开关保存有效值，非法枚举不保存', async () => {
+		const { plugin } = render(); await type('图片质量', '70'); await type('最大图片宽度', '800'); await type('最大图片高度', '0'); await type('水印透明度', '0.5');
+		await setting('水印位置').dropdown?.changeHandler?.('top-left'); await setting('备份失败策略').dropdown?.changeHandler?.('abort'); await setting('按 MD5 去重').toggle?.changeHandler?.(false);
+		expect(plugin.settings).toMatchObject({ imageQuality: 70, maxImageWidth: 800, maxImageHeight: 0, watermarkOpacity: 0.5, watermarkPosition: 'top-left', backupFailurePolicy: 'abort', dedupeByHash: false });
+		plugin.saveSettings.mockClear(); await setting('水印位置').dropdown?.changeHandler?.('middle'); await setting('备份失败策略').dropdown?.changeHandler?.('ignore'); await type('水印透明度', '2'); await type('最大图片宽度', '1.5');
+		expect(plugin.saveSettings).not.toHaveBeenCalled();
+	});
+	it('备份域名按备份桶身份校验，独立密钥为密码输入且加密模式不走明文保存', async () => {
+		const { plugin } = render({ bucket: 'primary-125', backupBucket: 'backup-125', backupRegion: 'ap-beijing' });
+		await type('备份自定义域名', 'https://backup-125.cos.ap-beijing.myqcloud.com'); expect(plugin.settings.backupCustomDomain).toBe('https://backup-125.cos.ap-beijing.myqcloud.com');
+		expect(setting('备份 Secret Key').text?.inputEl.type).toBe('password');
+		plugin.settings.encryptSecretKey = true; plugin.saveSettings.mockClear(); await type('备份 Secret Key', 'no-plaintext'); expect(plugin.saveSettings).not.toHaveBeenCalled(); expect(plugin.settings.backupSecretKey).toBe('');
+	});
+	it('重建按钮禁用至扫描结束，失败后恢复并提示', async () => {
+		const { plugin } = render(); let finish!: () => void;
+		const rebuild = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; })); Object.assign(plugin, { rebuildDedupeIndex: rebuild });
+		const button = setting('重建去重索引').button!, running = button.clickHandler?.(); expect(button.disabled).toBe(true); finish(); await running; expect(button.disabled).toBe(false); expect(rebuild).toHaveBeenCalledOnce();
+	});
+});

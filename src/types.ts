@@ -13,6 +13,7 @@ export interface ObjectRef {
 export interface PreparedAsset {
 	bytes: ArrayBuffer; filename: string; extension: string; contentType: string;
 	md5: string; size: number; sourcePath?: string; sourceMd5?: string; warnings: string[];
+	transformed?: boolean;
 }
 export interface TransferFailure {
 	notePath?: string; line?: number; raw?: string; key?: string;
@@ -117,6 +118,8 @@ export interface UploadResult {
 	md5: string;
 	size: number;
 	source: 'uploaded' | 'deduped';
+	/** 原图快照，后续删除保护不能与处理后 MD5 比较。 */
+	sourceMd5?: string;
 	verification: VerificationState;
 	backup: { status: 'disabled' | 'uploaded' | 'deduped' | 'failed'; object?: ObjectRef; error?: TransferFailure };
 	warnings: string[];
@@ -136,4 +139,9 @@ export interface AttachmentLink {
 export interface SyncStats {
 	uploadedCount: number;
 	failedCount: number;
+	uploadedObjectCount: number;
+	backupUploadedObjectCount: number;
+	dedupedCount: number;
+	dedupedReferenceCount: number;
+	backupWarningCount: number;
 }

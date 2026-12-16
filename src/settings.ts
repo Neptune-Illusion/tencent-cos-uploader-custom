@@ -183,6 +183,7 @@ export class TencentCosSettingTab extends PluginSettingTab {
 			multiline: true,
 		});
 		this.addToggleSetting({ key: 'verifyAfterUpload', name: '上传与下载完整性校验', desc: '默认开启：上传后 HEAD 校验长度与 MD5，必要时完整回读；下载验证通过后才写文件。增加对象读取请求和内存开销。' });
+		this.addTransferSettings();
 		this.addDomainAndSecuritySettings();
 		this.addTestConnectionSetting();
 	}
@@ -200,11 +201,12 @@ export class TencentCosSettingTab extends PluginSettingTab {
 
 		const onChange = async (value: string): Promise<void> => {
 			const normalized = normalize(value);
-			if (key === 'secretKey' && this.plugin.settings.encryptSecretKey) return;
-			if (key === 'customDomain') {
-				const validation = validateCustomDomain(normalized, this.plugin.settings);
+			if ((key === 'secretKey' || key === 'backupSecretKey') && this.plugin.settings.encryptSecretKey) return;
+			if (key === 'customDomain' || key === 'backupCustomDomain') {
+				const target = key === 'backupCustomDomain' ? { bucket: this.plugin.settings.backupBucket, region: this.plugin.settings.backupRegion, allowCustomCdnDomain: this.plugin.settings.allowCustomCdnDomain, customDomain: normalized } : this.plugin.settings;
+				const validation = validateCustomDomain(normalized, target);
 				if (!validation.valid) { new Notice(validation.reason); return; }
-				this.plugin.settings.customDomain = validation.origin ?? '';
+				this.plugin.settings[key] = validation.origin ?? '';
 			} else Object.assign(this.plugin.settings, { [key]: normalized });
 			try {
 				await this.plugin.saveSettings();
@@ -224,10 +226,54 @@ export class TencentCosSettingTab extends PluginSettingTab {
 			);
 		} else {
 			setting.addText((text) => {
-				if (key === 'secretKey') text.inputEl.type = 'password';
-				text.setPlaceholder(placeholder).setValue(key === 'secretKey' && this.plugin.settings.encryptSecretKey ? '' : this.plugin.settings[key]).onChange(onChange);
+				const secret = key === 'secretKey' || key === 'backupSecretKey';
+				if (secret) text.inputEl.type = 'password';
+				text.setPlaceholder(placeholder).setValue(secret && this.plugin.settings.encryptSecretKey ? '' : this.plugin.settings[key]).onChange(onChange);
 			});
 		}
+	}
+
+	private addTransferSettings(): void {
+		new Setting(this.containerEl).setName('内容去重').setHeading();
+		this.addToggleSetting({ key: 'dedupeByHash', name: '按 MD5 去重', desc: '默认开启：索引有效期 24 小时，命中始终在线校验。缺少 ListBucket 时仅覆盖已知索引；跨设备新增对象可能延迟发现。' });
+		new Setting(this.containerEl).setName('重建去重索引').setDesc('分页扫描当前主备桶的前缀，不上传或删除对象。').addButton((button) => button.setButtonText('重建索引').onClick(async () => {
+			button.setDisabled(true);
+			try { await this.plugin.rebuildDedupeIndex(); new Notice('去重索引扫描结束；权限不足或不完整时请参见提示'); }
+			catch (error) { new Notice(error instanceof Error ? error.message : '索引重建失败'); }
+			finally { button.setDisabled(false); }
+		}));
+		new Setting(this.containerEl).setName('备份桶').setHeading();
+		this.addToggleSetting({ key: 'enableBackupBucket', name: '启用备份桶', desc: '主桶成功后上传相同字节；主桶去重命中也检查并补传备份。笔记始终引用主桶。' });
+		for (const [key, name] of [['backupBucket', '备份 Bucket'], ['backupRegion', '备份 Region'], ['backupPrefix', '备份路径前缀'], ['backupCustomDomain', '备份自定义域名'], ['backupSecretId', '备份 Secret Id'], ['backupSecretKey', '备份 Secret Key']] as const) {
+			this.addTextSetting({ key, name, desc: key === 'backupSecretKey' || key === 'backupSecretId' ? '两项均空时复用主桶凭据；独立账号必须成对填写。加密时使用下方保存密文入口。' : '备份使用独立目标与去重索引；路径不包含主桶前缀。', placeholder: '' });
+		}
+		new Setting(this.containerEl).setName('备份失败策略').setDesc('warn：改为主桶链接并提示；abort：保留原文和本地文件。warn 后需按失败 key 单独补备份，重跑批量不会修复已有远程链接。').addDropdown((dropdown) => dropdown
+			.addOption('warn', '警告并继续').addOption('abort', '中止该资源').setValue(this.plugin.settings.backupFailurePolicy)
+			.onChange(async (value) => { if (value !== 'warn' && value !== 'abort') return; this.plugin.settings.backupFailurePolicy = value; await this.plugin.saveSettings(); }));
+		new Setting(this.containerEl).setName('图片处理').setHeading();
+		this.addToggleSetting({ key: 'compressImages', name: '压缩图片', desc: 'JPEG/WebP 使用质量参数；PNG 无有损质量设置。GIF/SVG/TIFF 原样通过。' });
+		this.addToggleSetting({ key: 'convertToWebp', name: '转换 WebP', desc: '处理后的字节用于命名、去重与主备上传；动画 WebP/AVIF 处理会静态化，关闭图片处理可保留动画。失败回退原图并提示。' });
+		this.addNumberSetting('imageQuality', '图片质量', 1, 100, true);
+		this.addNumberSetting('maxImageWidth', '最大图片宽度', 0, Number.MAX_SAFE_INTEGER, true);
+		this.addNumberSetting('maxImageHeight', '最大图片高度', 0, Number.MAX_SAFE_INTEGER, true);
+		this.addToggleSetting({ key: 'watermarkEnabled', name: '文字水印', desc: '在最终尺寸上绘制；空白文字不启用水印。' });
+		this.addTextSetting({ key: 'watermarkText', name: '水印文字', desc: '四角白字与暗色阴影，字号随图片尺寸调整。', placeholder: '' });
+		this.addNumberSetting('watermarkOpacity', '水印透明度', 0, 1, false);
+		new Setting(this.containerEl).setName('水印位置').addDropdown((dropdown) => {
+			for (const [value, label] of [['top-left', '左上'], ['top-right', '右上'], ['bottom-left', '左下'], ['bottom-right', '右下']]) dropdown.addOption(value, label);
+			dropdown.setValue(this.plugin.settings.watermarkPosition).onChange(async (value) => {
+				if (!['top-left', 'top-right', 'bottom-left', 'bottom-right'].includes(value)) return;
+				this.plugin.settings.watermarkPosition = value as TencentCosSettings['watermarkPosition']; await this.plugin.saveSettings();
+			});
+		});
+	}
+	private addNumberSetting(key: 'imageQuality' | 'maxImageWidth' | 'maxImageHeight' | 'watermarkOpacity', name: string, min: number, max: number, integer: boolean): void {
+		new Setting(this.containerEl).setName(name).setDesc(key.startsWith('maxImage') ? '像素，0 表示不限；始终等比缩小，不放大。' : `范围 ${min}–${max}`)
+			.addText((text) => text.setValue(String(this.plugin.settings[key])).onChange(async (raw) => {
+				const value = Number(raw);
+				if (!raw.trim() || !Number.isFinite(value) || value < min || value > max || (integer && !Number.isSafeInteger(value))) { new Notice(`${name}请输入${min}–${max}范围内的${integer ? '整数' : '数值'}`); return; }
+				this.plugin.settings[key] = value; await this.plugin.saveSettings();
+			}));
 	}
 
 	private addDomainAndSecuritySettings(): void {

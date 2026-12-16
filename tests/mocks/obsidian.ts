@@ -152,6 +152,7 @@ export class Setting {
 		this.name = name;
 		return this;
 	}
+	setHeading(): this { return this; }
 	setDesc(desc: string): this {
 		this.desc = desc;
 		return this;

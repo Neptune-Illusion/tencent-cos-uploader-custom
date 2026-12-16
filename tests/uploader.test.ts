@@ -20,7 +20,11 @@ const cosMock = vi.hoisted(() => {
 	return { methods, constructed, MockCOS };
 });
 
-vi.mock('cos-js-sdk-v5', () => ({ default: cosMock.MockCOS }));
+vi.mock('cos-js-sdk-v5', async (original) => {
+ const actual = await original<{ default: { util: unknown } }>();
+ Object.assign(cosMock.MockCOS, { util: actual.default.util });
+ return { default: cosMock.MockCOS };
+});
 
 
 function makeSettings(
@@ -51,8 +55,8 @@ function mockResponse(
 
 const note = { noteName: 'My Note', notePath: 'notes/my-note.md' };
 
-function file(name: string): File {
-	return new File(['data'], name, { type: 'image/png' });
+function file(name: string, content = 'data'): File {
+	return new File([content], name, { type: 'image/png' });
 }
 
 /** 取最后一次 requestUrl 上传使用的 Key */
@@ -77,7 +81,7 @@ beforeEach(() => {
 			const bytes = objects.get(key) ?? new TextEncoder().encode('data').buffer;
 			return mockResponse({ arrayBuffer: bytes, headers: { 'content-length': String(bytes.byteLength), etag: createHash('md5').update(new Uint8Array(bytes)).digest('hex') } });
 		}
-		return mockResponse();
+		return mockResponse({ arrayBuffer: new TextEncoder().encode('<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>').buffer });
 	};
 	vi.mocked(requestUrl).mockImplementation(respond as unknown as typeof requestUrl);
 	cosMock.methods.getObjectUrl.mockImplementation(
@@ -273,8 +277,8 @@ describe('uploadFile - 自定义命名模板', () => {
 		const uploader = customUploader({ namingPattern: '{notename}-{counter}' });
 
 		await uploader.uploadFile(file('a.png'), note);
-		await uploader.uploadFile(file('b.png'), note);
-		await uploader.uploadFile(file('c.png'), {
+		await uploader.uploadFile(file('b.png', 'second'), note);
+		await uploader.uploadFile(file('c.png', 'third'), {
 			noteName: 'Other',
 			notePath: 'other.md',
 		});
@@ -532,15 +536,15 @@ describe('FR-01/05 transfer result and collision protection', () => {
 			object: { bucket: 'b-125', region: 'ap-guangzhou', prefix: '' }
 		});
 		vi.mocked(requestUrl).mockClear();
-		const skipped = await new TencentCosUploader(makeSettings({ verifyAfterUpload: false, publicRead: true })).uploadFile(file('a.png'));
+		const skipped = await new TencentCosUploader(makeSettings({ verifyAfterUpload: false, publicRead: true, dedupeByHash: false })).uploadFile(file('a.png'));
 		expect(skipped.verification).toBe('skipped');
 		expect(requestUrl).toHaveBeenCalledTimes(1);
 		vi.mocked(requestUrl).mockResolvedValueOnce(mockResponse({ status: 201 }));
-		await expect(new TencentCosUploader(makeSettings({ verifyAfterUpload: false })).uploadFile(file('b.png'))).rejects.toThrow('HTTP 201');
+		await expect(new TencentCosUploader(makeSettings({ verifyAfterUpload: false, dedupeByHash: false })).uploadFile(file('b.png'))).rejects.toThrow('HTTP 201');
 	});
 	it('固定模板 409 冲突换 key，不覆盖、不重复递增 counter；禁止覆盖头签名与发送一致', async () => {
 		vi.mocked(requestUrl).mockResolvedValueOnce(mockResponse({ status: 409 }));
-		const uploader = new TencentCosUploader(makeSettings({ enableCustomNaming: true, namingPattern: '{counter}', publicRead: true }));
+		const uploader = new TencentCosUploader(makeSettings({ enableCustomNaming: true, namingPattern: '{counter}', publicRead: true, dedupeByHash: false }));
 		const first = await uploader.uploadFile(file('a.png'), note);
 		const second = await uploader.uploadFile(file('a.png'), note);
 		expect(first.object.key).toMatch(/^1-.+\.png$/);
