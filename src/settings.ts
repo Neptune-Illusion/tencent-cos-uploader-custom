@@ -124,7 +124,6 @@ export class TencentCosSettingTab extends PluginSettingTab {
 		containerEl.addClass('tencent-cos-settings');
 		containerEl.scrollTop = 0;
 		this.tabRefs.clear();
-		this.renderHero(containerEl);
 
 		const tabBar = containerEl.createDiv('cos-tabs');
 		tabBar.setAttr('role', 'tablist');
@@ -368,11 +367,12 @@ export class TencentCosSettingTab extends PluginSettingTab {
 
 		const check = this.addGroup(containerEl, 'check', '连接测试',
 			'验证当前配置与权限（只读，不上传文件）。');
+		this.addStatusRow(check);
 		this.addTestConnectionSetting(check);
 	}
 
-	/** 顶部状态概览：不进入子页即可看到配置、上传模式、密钥与备份桶状态。 */
-	private renderHero(root: HTMLElement): void {
+	/** “连接测试”页签里的当前状态行：配置、上传模式、密钥与备份桶概览。 */
+	private addStatusRow(container: HTMLElement): void {
 		const s = this.plugin.settings;
 		const configured = Boolean(s.secretId && (s.encryptSecretKey ? s.secretKeyEncrypted : s.secretKey) && s.bucket && s.region);
 		const vaultState = this.plugin.credentialVault?.state;
@@ -381,11 +381,12 @@ export class TencentCosSettingTab extends PluginSettingTab {
 			: vaultState === 'unlocked' ? '密钥：已解锁' : '密钥：已锁定';
 		const keyTone: PillTone = !s.encryptSecretKey ? 'warn' : vaultState === 'unlocked' ? 'ok' : 'muted';
 
-		const hero = root.createDiv('cos-hero');
-		const head = hero.createDiv('cos-hero-head');
-		head.createDiv({ cls: 'cos-hero-title', text: 'Tencent COS Uploader', attr: { role: 'heading', 'aria-level': '2' } });
-		head.createEl('p', { cls: 'cos-hero-subtitle', text: '上传图片与附件到腾讯云 COS，并在笔记中替换为远程链接。' });
-		const pills = hero.createDiv('cos-pills');
+		const row = container.createDiv({ cls: 'setting-item cos-status-row' });
+		const info = row.createDiv('setting-item-info');
+		info.createDiv({ cls: 'setting-item-name', text: '当前状态' });
+		info.createDiv({ cls: 'setting-item-description', text: '配置、上传模式、密钥与备份桶概览。' });
+		const control = row.createDiv('setting-item-control');
+		const pills = control.createDiv('cos-pills');
 		this.addPill(pills, configured ? '配置已就绪' : '待配置', configured ? 'ok' : 'warn');
 		this.addPill(pills, s.manualUploadMode ? '上传模式：手动' : '上传模式：自动', 'muted');
 		this.addPill(pills, keyText, keyTone);
@@ -411,14 +412,14 @@ export class TencentCosSettingTab extends PluginSettingTab {
 			},
 		});
 		const section = root.createEl('section', {
-			cls: `cos-group cos-tab-panel${active ? ' is-active' : ''}`,
+			cls: `cos-tab-panel${active ? ' is-active' : ''}`,
 			attr: { id: `cos-panel-${id}`, role: 'tabpanel', 'aria-labelledby': `cos-tab-${id}` },
 		});
 		if (!active) section.setAttr('hidden', '');
-		const head = section.createDiv('cos-group-head');
-		head.createDiv({ cls: 'cos-group-title', text: title, attr: { id: `cos-group-${id}`, role: 'heading', 'aria-level': '3' } });
-		head.createEl('p', { cls: 'cos-group-desc', text: desc });
-		const body = section.createDiv('cos-group-body');
+		const head = section.createDiv('cos-card-head');
+		head.createDiv({ cls: 'cos-card-title', text: title, attr: { id: `cos-card-${id}`, role: 'heading', 'aria-level': '3' } });
+		head.createEl('p', { cls: 'cos-card-desc', text: desc });
+		const body = section.createDiv('cos-card-body');
 		this.tabRefs.set(id, { tab, panel: section });
 		tab.addEventListener?.('click', () => this.selectTab(id));
 		tab.addEventListener?.('keydown', (event: KeyboardEvent) => this.onTabKeydown(event, id));

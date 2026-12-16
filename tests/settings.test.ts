@@ -97,9 +97,10 @@ describe('display', () => {
 		// 分组标题直接在页面内展示，全部控件和状态同页可见
 		const root = tab.containerEl as unknown as FakeElement;
 		expect(root.hasClass('tencent-cos-settings')).toBe(true);
-		const titles = root.findAll((el) => el.hasClass('cos-group-title')).map((el) => el.textContent);
+		const titles = root.findAll((el) => el.hasClass('cos-card-title')).map((el) => el.textContent);
 		expect(titles).toEqual(['连接与存储', '上传行为', '命名与图片处理', '本地文件清理', '批量与排除规则', '内容去重', '备份桶', '密钥安全', '连接测试']);
-		expect(root.findAll((el) => el.hasClass('cos-group')).length).toBe(9);
+		expect(root.findAll((el) => el.hasClass('cos-card-head')).length).toBe(9);
+		expect(root.findAll((el) => el.hasClass('cos-card-body')).length).toBe(9);
 		expect(root.findAll((el) => el.hasClass('cos-pill')).map((el) => el.textContent)).toEqual(['待配置', '上传模式：自动', '密钥：明文保存', '备份桶：未启用']);
 		// 9 个分组各对应一个页签：默认只显示第一个面板，其余面板 hidden 但控件已渲染
 		const tabs = root.findAll((el) => el.hasClass('cos-tab'));
