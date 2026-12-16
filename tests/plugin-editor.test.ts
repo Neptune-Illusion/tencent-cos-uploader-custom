@@ -62,6 +62,12 @@ beforeEach(() => {
 });
 
 describe('editor-paste', () => {
+	it('粘贴生成的 alt 转义方括号，URL 保持上传结果中的编码', async () => {
+		const { handler, editor } = await setup();
+		handler<EventHandler>('editor-paste')(pasteEvent([image('a[1].png')]), editor, { file: note });
+		await flushPromises();
+		expect(editor.replaceRange).toHaveBeenCalledWith('![a\\[1\\]](https://cos/a[1].png)', CURSOR);
+	});
 	it('粘贴图片：同步阻止默认行为，上传后在光标处插入图片链接', async () => {
 		const { handler, uploader, editor } = await setup();
 		const event = pasteEvent([image()]);
@@ -74,6 +80,7 @@ describe('editor-paste', () => {
 		expect(uploader.uploadFile).toHaveBeenCalledWith(expect.any(File), {
 			noteName: 'daily note',
 			notePath: 'notes/daily note.md',
+			folderPath: 'notes', vaultName: 'Test Vault',
 		});
 		expect(editor.replaceRange).toHaveBeenCalledWith('![shot](https://cos/shot.png)', CURSOR);
 		expect(Notice.messages).toEqual(['图片上传成功！']);

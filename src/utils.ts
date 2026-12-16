@@ -139,3 +139,14 @@ export function stripExtension(fileName: string): string {
 	const dotIndex = fileName.lastIndexOf('.');
 	return dotIndex > 0 ? fileName.substring(0, dotIndex) : fileName;
 }
+
+/** C0/C1 控制字符不得进入对象路径或 URL。 */
+export function hasControlCharacters(value: string): boolean {
+	return Array.from(value).some((character) => {
+		const code = character.charCodeAt(0);
+		return code <= 31 || (code >= 127 && code <= 159);
+	});
+}
+export function stripControlCharacters(value: string): string {
+	return Array.from(value).filter((character) => !hasControlCharacters(character)).join('');
+}

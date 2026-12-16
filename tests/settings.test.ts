@@ -65,6 +65,7 @@ describe('display', () => {
 			'上传后删除本地附件',
 			'启用多格式文件上传',
 			'允许的文件类型',
+			'上传与下载完整性校验', '允许自定义 CDN 域名', '测试链接', '密钥加密存储',
 			'测试上传',
 		]);
 	});
@@ -125,10 +126,10 @@ describe('文本设置项', () => {
 		},
 	);
 
-	it('自定义域名：去除首尾空白与末尾斜杠', async () => {
-		const { plugin } = render();
+	it('已授权 CDN：接受单个根斜杠并保存标准 origin', async () => {
+		const { plugin } = render({ allowCustomCdnDomain: true, bucket: 'b-125', region: 'ap-beijing' });
 
-		await type('自定义域名', '  https://img.example.com//  ');
+		await type('自定义域名', '  https://img.example.com/  ');
 
 		expect(plugin.settings.customDomain).toBe('https://img.example.com');
 	});
@@ -241,7 +242,7 @@ describe('图片有效期', () => {
 		expect(plugin.saveSettings).toHaveBeenCalledTimes(1);
 	});
 
-	it.each(['abc', '', '0', '-5'])('非法值 %j：提示且不保存', async (value) => {
+	it.each(['abc', '', '0', '-5', '600abc', '600'])('非法值 %j：提示且不保存', async (value) => {
 		const { plugin } = render();
 		const before = plugin.settings.expiration;
 
@@ -312,6 +313,32 @@ describe('测试连接按钮', () => {
 		expect(btn?.disabled).toBe(false);
 		expect(btn?.text).toBe('测试连接');
 		expect(Notice.messages).toEqual(['COS连接测试成功！']);
+	});
+});
+
+describe('FR-10 security settings', () => {
+	it('SecretKey 是密码输入，密文模式不回填密钥或通过普通 onChange 写明文', async () => {
+		const { plugin } = render({ encryptSecretKey: true, secretKey: '' });
+		expect(setting('Secret Key').text?.inputEl.type).toBe('password');
+		expect(input('Secret Key').value).toBe('');
+		await type('Secret Key', 'must-not-persist');
+		expect(plugin.settings.secretKey).toBe('');
+		expect(plugin.saveSettings).not.toHaveBeenCalled();
+		expect(Setting.instances.map((entry) => entry.name)).toContain('更新主桶 SecretKey');
+	});
+	it.each(['https://cos.ap-beijing.myqcloud.com', 'https://example.com/path', 'example.com', 'https://img.example.com'])('非法或未授权域名 %s 保存被拦截', async (value) => {
+		const { plugin } = render({ bucket: 'b-125', region: 'ap-beijing' });
+		await type('自定义域名', value);
+		expect(plugin.settings.customDomain).toBe('');
+		expect(plugin.saveSettings).not.toHaveBeenCalled();
+		expect(Notice.messages[0]).toContain('示例');
+	});
+	it('预览只生成链接，不保存或创建上传器', async () => {
+		const { plugin } = render({ bucket: 'b-125', region: 'ap-beijing' });
+		await setting('测试链接').button?.clickHandler?.();
+		expect(Notice.messages).toEqual(['https://b-125.cos.ap-beijing.myqcloud.com/示例/hash8-test.png']);
+		expect(plugin.saveSettings).not.toHaveBeenCalled();
+		expect(plugin.initUploader).not.toHaveBeenCalled();
 	});
 });
 

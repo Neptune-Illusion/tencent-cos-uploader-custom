@@ -6,7 +6,7 @@ import {
 } from '../src/attachment-links';
 import type { AttachmentLink, UploadResult } from '../src/types';
 
-const uploaded: UploadResult = { url: 'https://c.example/x.png', displayName: 'x' };
+const uploaded: Pick<UploadResult, 'url' | 'displayName'> = { url: 'https://c.example/x.png', displayName: 'x' };
 const png = { name: 'a.png', extension: 'png' };
 const pdf = { name: 'a.pdf', extension: 'pdf' };
 

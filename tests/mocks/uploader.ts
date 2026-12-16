@@ -24,6 +24,9 @@ export class TencentCosUploader {
 		Promise.resolve({
 			url: `https://cos/${file.name}`,
 			displayName: file.name.replace(/\.[^.]+$/, ''),
+			object: { bucket: 'b-125', region: 'ap-guangzhou', prefix: '', key: file.name, relativeKey: file.name },
+			md5: '00000000000000000000000000000000', size: file.size, source: 'uploaded' as const,
+			verification: 'verified' as const, backup: { status: 'disabled' as const }, warnings: [],
 		}),
 	);
 	testConnection = vi.fn(
@@ -34,10 +37,11 @@ export class TencentCosUploader {
 	refreshSignedUrl = vi.fn((fileName: string) =>
 		Promise.resolve(`https://new/${fileName}`),
 	);
-	downloadObject = vi.fn((_key: string) => Promise.resolve(new ArrayBuffer(4)));
+	signObjectUrl = vi.fn((key: string) => this.refreshSignedUrl(key));
+	downloadObject = vi.fn((_key: string) => Promise.resolve({ bytes: new ArrayBuffer(4), headers: {}, size: 4, md5: '00000000000000000000000000000000', verification: 'verified' as const }));
 	isCosUrl = vi.fn((url: string) => url.startsWith('https://cos/'));
 	getObjectKeyFromUrl = vi.fn((url: string): string | null =>
-		url.startsWith('https://cos/') ? url.slice('https://cos/'.length) || null : null,
+		url.startsWith('https://cos/') ? decodeURIComponent(new URL(url).pathname.slice(1)) || null : null,
 	);
 
 	constructor(public readonly settings: unknown) {

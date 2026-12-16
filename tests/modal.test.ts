@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, type Mock } from 'vitest';
-import { ButtonComponent, Modal } from './mocks/obsidian';
-import { confirmOperation } from '../src/modal';
+import { ButtonComponent, Modal, Setting } from './mocks/obsidian';
+import { confirmOperation, requestMasterPassword } from '../src/modal';
 
 const app = {} as never;
 
@@ -11,8 +11,33 @@ function buttons(): { cancel: ButtonComponent; confirm: ButtonComponent } {
 }
 
 beforeEach(() => {
+	Setting.instances = [];
 	ButtonComponent.instances = [];
 	Modal.lastInstance = null;
+});
+
+describe('password modals', () => {
+	it('主密码和确认均为密码框，空/不一致不能提交，关闭只结算一次', async () => {
+		const result = requestMasterPassword(app, 'set', '设置主密码');
+		const fields = Setting.instances.filter((entry) => entry.text);
+		expect(fields.map((entry) => entry.text?.inputEl.type)).toEqual(['password', 'password']);
+		const confirm = Setting.instances.find((entry) => entry.button)?.button;
+		await fields[0].text?.changeHandler?.('pass');
+		await fields[1].text?.changeHandler?.('pass');
+		await confirm?.clickHandler?.();
+		Modal.lastInstance?.close();
+		await expect(result).resolves.toEqual({ password: 'pass', confirmation: 'pass', oldPassword: '' });
+	});
+	it('解锁关闭视为取消；修改需要旧密码输入', async () => {
+		const result = requestMasterPassword(app, 'unlock', '上传');
+		Modal.lastInstance?.close();
+		await expect(result).resolves.toBeNull();
+		Setting.instances = [];
+		const change = requestMasterPassword(app, 'change', '修改');
+		expect(Setting.instances.filter((entry) => entry.text).map((entry) => entry.name)).toEqual(['当前主密码', '新主密码', '再次输入新主密码']);
+		Modal.lastInstance?.close();
+		await expect(change).resolves.toBeNull();
+	});
 });
 
 describe('confirmOperation', () => {

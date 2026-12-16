@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type RequestUrlResponse, requestUrl } from 'obsidian';
 import { DEFAULT_SETTINGS, type TencentCosSettings } from '../src/types';
 import { TencentCosUploader } from '../src/uploader';
+import { createHash } from 'node:crypto';
 
 const cosMock = vi.hoisted(() => {
 	const methods = {
@@ -21,7 +22,6 @@ const cosMock = vi.hoisted(() => {
 
 vi.mock('cos-js-sdk-v5', () => ({ default: cosMock.MockCOS }));
 
-const SIGNED_URL = 'https://b-125.cos.ap-guangzhou.myqcloud.com/images/x.png?q-sign=abc';
 
 function makeSettings(
 	overrides: Partial<TencentCosSettings> = {},
@@ -58,7 +58,7 @@ function file(name: string): File {
 /** 取最后一次 requestUrl 上传使用的 Key */
 function lastPutKey(): string {
 	const calls = vi.mocked(requestUrl).mock.calls;
-	const lastCall = calls[calls.length - 1]?.[0];
+	const lastCall = calls.filter((call) => (call[0] as { method?: string })?.method === 'PUT').slice(-1)[0]?.[0];
 	if (!lastCall) return '';
 	const url = typeof lastCall === 'string' ? lastCall : (lastCall as { url: string }).url;
 	const pathname = new URL(url).pathname;
@@ -68,11 +68,23 @@ function lastPutKey(): string {
 beforeEach(() => {
 	cosMock.constructed.length = 0;
 	vi.mocked(requestUrl).mockReset();
-	vi.mocked(requestUrl).mockResolvedValue(mockResponse());
+	const objects = new Map<string, ArrayBuffer>();
+	const respond = async (input: unknown) => {
+		const req = input as { url: string; method: string; body?: ArrayBuffer };
+		const key = new URL(req.url).pathname;
+		if (req.method === 'PUT') { objects.set(key, req.body!); return mockResponse(); }
+		if (req.method === 'HEAD' || (req.method === 'GET' && !new URL(req.url).search)) {
+			const bytes = objects.get(key) ?? new TextEncoder().encode('data').buffer;
+			return mockResponse({ arrayBuffer: bytes, headers: { 'content-length': String(bytes.byteLength), etag: createHash('md5').update(new Uint8Array(bytes)).digest('hex') } });
+		}
+		return mockResponse();
+	};
+	vi.mocked(requestUrl).mockImplementation(respond as unknown as typeof requestUrl);
 	cosMock.methods.getObjectUrl.mockImplementation(
-		(_params: unknown, callback: (err: null, data: { Url: string }) => void) => {
-			callback(null, { Url: SIGNED_URL });
-			return SIGNED_URL;
+		(params: unknown, callback: (err: null, data: { Url: string }) => void) => {
+			const p = params as { Key: string; Query: Record<string, string> };
+			callback(null, { Url: `https://b-125.cos.ap-guangzhou.myqcloud.com/${p.Key}?q-sign=abc&${new URLSearchParams(p.Query).toString()}` });
+			return 'mock-url';
 		},
 	);
 });
@@ -92,8 +104,8 @@ describe('构造函数', () => {
 		);
 	});
 
-	it('使用设置中的凭据创建 COS 客户端，并强制 HTTPS', () => {
-		new TencentCosUploader(makeSettings());
+	it('使用设置中的凭据创建 COS 客户端，并强制 HTTPS', async () => {
+		await new TencentCosUploader(makeSettings()).testConnection();
 		expect(cosMock.constructed).toEqual([
 			{ SecretId: 'id', SecretKey: 'key', Protocol: 'https:' },
 		]);
@@ -106,7 +118,7 @@ describe('testConnection', () => {
 		await expect(uploader.testConnection()).resolves.toBe(true);
 		expect(requestUrl).toHaveBeenCalledWith(
 			expect.objectContaining({
-				url: 'https://b-125.cos.ap-guangzhou.myqcloud.com/?max-keys=1',
+				url: 'https://b-125.cos.ap-guangzhou.myqcloud.com/?prefix=&marker=&max-keys=1',
 				method: 'GET',
 			}),
 		);
@@ -143,7 +155,7 @@ describe('uploadFile - 默认命名', () => {
 
 		expect(lastPutKey()).toBe('images/1700000000000-my-pic.png');
 		expect(result.displayName).toBe('1700000000000-my-pic');
-		expect(result.url).toBe(`${SIGNED_URL}&response-content-disposition=inline`);
+		expect(result.url).toBe('https://b-125.cos.ap-guangzhou.myqcloud.com/images/1700000000000-my-pic.png?q-sign=abc&response-content-disposition=inline');
 	});
 
 	it('无前缀时不带斜杠；无扩展名时不追加点', async () => {
@@ -161,7 +173,7 @@ describe('uploadFile - 默认命名', () => {
 		await uploader.uploadFile(f);
 
 		const calls = vi.mocked(requestUrl).mock.calls;
-		const req = calls[calls.length - 1]?.[0] as {
+		const req = calls.find((call) => (call[0] as { method?: string })?.method === 'PUT')?.[0] as {
 			url: string;
 			method: string;
 			contentType: string;
@@ -189,7 +201,7 @@ describe('uploadFile - 默认命名', () => {
 		vi.mocked(requestUrl).mockRejectedValue(new Error('network down'));
 		const uploader = new TencentCosUploader(makeSettings());
 
-		await expect(uploader.uploadFile(file('a.png'))).rejects.toThrow('network down');
+		await expect(uploader.uploadFile(file('a.png'))).rejects.toThrow('网络请求异常');
 		expect(cosMock.methods.getObjectUrl).not.toHaveBeenCalled();
 	});
 
@@ -217,7 +229,7 @@ describe('uploadFile - 默认命名', () => {
 describe('uploadFile - 自定义命名模板', () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
-		// 本地时间 2026-10-07 08:05:03
+		// 本地时间 2026-10-07 080503
 		vi.setSystemTime(new Date(2026, 9, 7, 8, 5, 3));
 	});
 
@@ -232,8 +244,8 @@ describe('uploadFile - 自定义命名模板', () => {
 
 		const result = await uploader.uploadFile(file('a b.png'), note);
 
-		expect(lastPutKey()).toBe('MyNote-2026-1007-08:05:03-1.png');
-		expect(result.displayName).toBe('MyNote-2026-1007-08:05:03-1');
+		expect(lastPutKey()).toBe('MyNote-2026-1007-080503-1.png');
+		expect(result.displayName).toBe('MyNote-2026-1007-080503-1');
 	});
 
 	it('支持日期目录与 {filename}', async () => {
@@ -267,7 +279,7 @@ describe('uploadFile - 自定义命名模板', () => {
 			notePath: 'other.md',
 		});
 
-		const keys = vi.mocked(requestUrl).mock.calls.map((call) => {
+		const keys = vi.mocked(requestUrl).mock.calls.filter((call) => (call[0] as { method?: string })?.method === 'PUT').map((call) => {
 			const param = call[0];
 			const url = typeof param === 'string' ? param : param.url;
 			return decodeURIComponent(new URL(url).pathname.replace(/^\/+/, ''));
@@ -306,7 +318,7 @@ describe('uploadFile - 自定义命名模板', () => {
 
 		await uploader.uploadFile(file('x.png'), note);
 
-		expect(lastPutKey()).toBe('MyNote-2026-1007-08:05:03-1.png');
+		expect(lastPutKey()).toBe('MyNote-2026-1007-080503-1.png');
 	});
 
 	it('模板仅由非法段构成时回退到 笔记名-时间戳-序号', async () => {
@@ -314,7 +326,7 @@ describe('uploadFile - 自定义命名模板', () => {
 
 		await uploader.uploadFile(file('x.png'), note);
 
-		expect(lastPutKey()).toBe('MyNote-2026-1007-08:05:03-1.png');
+		expect(lastPutKey()).toBe('MyNote-2026-1007-080503-1.png');
 	});
 
 	it('{random} 生成 8 位以内的小写字母数字', async () => {
@@ -334,12 +346,12 @@ describe('签名 URL', () => {
 
 		expect(url.endsWith('&response-content-disposition=inline')).toBe(true);
 		expect(cosMock.methods.getObjectUrl).toHaveBeenCalledWith(
-			expect.objectContaining({ Sign: true, Expires: 600 }),
+			expect.objectContaining({ Sign: true, Expires: 600, Query: { 'response-content-disposition': 'inline' } }),
 			expect.any(Function),
 		);
 	});
 
-	it('SDK 返回的 URL 无查询串时使用 ? 连接', async () => {
+	it('SDK 返回的 URL 无查询串时不签后追加参数', async () => {
 		cosMock.methods.getObjectUrl.mockImplementation(
 			(_p: unknown, cb: (e: null, d: { Url: string }) => void) =>
 				cb(null, { Url: 'https://h.com/k.png' }),
@@ -347,13 +359,13 @@ describe('签名 URL', () => {
 		const uploader = new TencentCosUploader(makeSettings());
 
 		expect(await uploader.refreshSignedUrl('k.png')).toBe(
-			'https://h.com/k.png?response-content-disposition=inline',
+			'https://b-125.cos.ap-guangzhou.myqcloud.com/k.png',
 		);
 	});
 
 	it('配置自定义域名后替换签名 URL 的 origin', async () => {
 		const uploader = new TencentCosUploader(
-			makeSettings({ customDomain: 'img.example.com/' }),
+			makeSettings({ customDomain: 'https://img.example.com/', allowCustomCdnDomain: true, prefix: 'images' }),
 		);
 
 		const url = await uploader.refreshSignedUrl('x.png');
@@ -378,7 +390,7 @@ describe('签名 URL', () => {
 
 	it('公有读 + 自定义域名（HTTP）', async () => {
 		const uploader = new TencentCosUploader(
-			makeSettings({ publicRead: true, customDomain: 'http://img.example.com/' }),
+			makeSettings({ publicRead: true, customDomain: 'http://img.example.com/', allowCustomCdnDomain: true }),
 		);
 
 		expect(await uploader.refreshSignedUrl('a.png')).toBe(
@@ -386,14 +398,21 @@ describe('签名 URL', () => {
 		);
 	});
 
-	it('签名失败时以 Error 拒绝，并带上 SDK 的 message', async () => {
+	it('签名失败仅抛出脱敏中文原因，不泄露 SDK 信息', async () => {
 		cosMock.methods.getObjectUrl.mockImplementation(
 			(_p: unknown, cb: (e: { message: string }) => void) =>
 				cb({ message: 'sign failed' }),
 		);
 		const uploader = new TencentCosUploader(makeSettings());
 
-		await expect(uploader.refreshSignedUrl('a.png')).rejects.toThrow('sign failed');
+		await expect(uploader.refreshSignedUrl('a.png')).rejects.toThrow('COS 签名失败');
+	});
+	it('SDK 同步异常同样脱敏，公开原始 key 只编码一次', async () => {
+		cosMock.methods.getObjectUrl.mockImplementation(() => { throw new Error('sensitive-secret-key'); });
+		const uploader = new TencentCosUploader(makeSettings());
+		await expect(uploader.signObjectUrl('a.png')).rejects.toThrow('COS 签名失败');
+		const publicUploader = new TencentCosUploader(makeSettings({ publicRead: true }));
+		expect(await publicUploader.signObjectUrl('中/a (b)%20[#].png')).toBe('https://b-125.cos.ap-guangzhou.myqcloud.com/中/a%20%28b%29%2520%5B%23%5D.png');
 	});
 });
 
@@ -424,7 +443,8 @@ describe('设置热更新', () => {
 			'https://b-125.cos.ap-guangzhou.myqcloud.com/a.png',
 		);
 
-		settings.customDomain = 'cdn.example.com';
+		settings.customDomain = 'https://cdn.example.com';
+		settings.allowCustomCdnDomain = true;
 
 		expect(await uploader.refreshSignedUrl('a.png')).toBe(
 			'https://cdn.example.com/a.png',
@@ -435,18 +455,18 @@ describe('设置热更新', () => {
 describe('downloadObject', () => {
 	const uploader = () => new TencentCosUploader(makeSettings());
 
-	it('通过签名 URL 和 requestUrl 获取 ArrayBuffer 原样返回', async () => {
+	it('通过规范桶域名签名 GET，返回字节和 verified 结构', async () => {
 		const buffer = new Uint8Array([1, 2, 3]).buffer;
 		vi.mocked(requestUrl).mockResolvedValueOnce(
-			mockResponse({ status: 200, arrayBuffer: buffer }),
+			mockResponse({ status: 200, arrayBuffer: buffer, headers: { 'content-length': '3', etag: createHash('md5').update(new Uint8Array(buffer)).digest('hex') } }),
 		);
 
 		const result = await uploader().downloadObject('a/b.png');
-		expect(result).toBe(buffer);
-		expect(requestUrl).toHaveBeenCalledWith({
-			url: `${SIGNED_URL}&response-content-disposition=inline`,
-			method: 'GET',
-		});
+		expect(result.bytes).toBe(buffer);
+		expect(result.verification).toBe('verified');
+		expect(requestUrl).toHaveBeenCalledWith(expect.objectContaining({
+			url: 'https://b-125.cos.ap-guangzhou.myqcloud.com/a/b.png', method: 'GET', headers: { Authorization: 'q-sign-mock' },
+		}));
 	});
 
 	it('下载非 200 状态码时抛出错误', async () => {
@@ -462,14 +482,14 @@ describe('downloadObject', () => {
 
 describe('isCosUrl', () => {
 	const uploader = new TencentCosUploader(
-		makeSettings({ customDomain: 'Img.Example.com' }),
+		makeSettings({ customDomain: 'https://Img.Example.com', allowCustomCdnDomain: true }),
 	);
 
 	it.each([
 		['https://b-125.cos.ap-guangzhou.myqcloud.com/a.png', true],
 		['https://B-125.COS.ap-guangzhou.myqcloud.com/a.png', true],
 		['https://img.example.com/a.png', true],
-		['http://img.example.com:8080/a.png', true],
+		['http://img.example.com:8080/a.png', false],
 		['https://other-bucket.cos.ap-guangzhou.myqcloud.com/a.png', false],
 		['https://evil.com/img.example.com/a.png', false],
 		['not a url', false],
@@ -488,7 +508,7 @@ describe('getObjectKeyFromUrl', () => {
 
 	it('解码路径并去掉前导斜杠', () => {
 		expect(
-			uploader.getObjectKeyFromUrl('https://h.com/images/%E4%B8%AD.png?sign=1'),
+			uploader.getObjectKeyFromUrl('https://b-125.cos.ap-guangzhou.myqcloud.com/images/%E4%B8%AD.png?sign=1'),
 		).toBe('images/中.png');
 	});
 
@@ -500,5 +520,54 @@ describe('getObjectKeyFromUrl', () => {
 	it('非法 URL 或非法编码返回 null', () => {
 		expect(uploader.getObjectKeyFromUrl('nope')).toBeNull();
 		expect(uploader.getObjectKeyFromUrl('https://h.com/%E4%B8')).toBeNull();
+	});
+});
+
+describe('FR-01/05 transfer result and collision protection', () => {
+	it('默认校验返回完整对象证明；关闭校验明确 skipped，仍只接受 PUT 200', async () => {
+		const verified = await new TencentCosUploader(makeSettings({ publicRead: true })).uploadFile(file('a.png'));
+		expect(verified).toMatchObject({
+			verification: 'verified', source: 'uploaded', size: 4,
+			md5: '8d777f385d3dfec8815d20f7496026dc', backup: { status: 'disabled' }, warnings: [],
+			object: { bucket: 'b-125', region: 'ap-guangzhou', prefix: '' }
+		});
+		vi.mocked(requestUrl).mockClear();
+		const skipped = await new TencentCosUploader(makeSettings({ verifyAfterUpload: false, publicRead: true })).uploadFile(file('a.png'));
+		expect(skipped.verification).toBe('skipped');
+		expect(requestUrl).toHaveBeenCalledTimes(1);
+		vi.mocked(requestUrl).mockResolvedValueOnce(mockResponse({ status: 201 }));
+		await expect(new TencentCosUploader(makeSettings({ verifyAfterUpload: false })).uploadFile(file('b.png'))).rejects.toThrow('HTTP 201');
+	});
+	it('固定模板 409 冲突换 key，不覆盖、不重复递增 counter；禁止覆盖头签名与发送一致', async () => {
+		vi.mocked(requestUrl).mockResolvedValueOnce(mockResponse({ status: 409 }));
+		const uploader = new TencentCosUploader(makeSettings({ enableCustomNaming: true, namingPattern: '{counter}', publicRead: true }));
+		const first = await uploader.uploadFile(file('a.png'), note);
+		const second = await uploader.uploadFile(file('a.png'), note);
+		expect(first.object.key).toMatch(/^1-.+\.png$/);
+		expect(second.object.key).toBe('2.png');
+		const putRequests = vi.mocked(requestUrl).mock.calls.map(([params]) => params as { method: string; headers: Record<string, string> }).filter((params) => params.method === 'PUT');
+		expect(putRequests).toHaveLength(3);
+		for (const request of putRequests) expect(request.headers['x-cos-forbid-overwrite']).toBe('true');
+		expect(cosMock.methods.getAuthorization).toHaveBeenCalledWith(expect.objectContaining({
+			Method: 'put', Headers: expect.objectContaining({ 'x-cos-forbid-overwrite': 'true', 'Content-MD5': 'jXd/OF09/siBXSD3SWAm3A==' }) as unknown,
+		}));
+	});
+	it('操作期间账号/桶变更不能混用新账号与旧桶；新操作使用新快照', async () => {
+		const settings = makeSettings({ publicRead: true });
+		let finish!: (bytes: ArrayBuffer) => void;
+		const pending = new Promise<ArrayBuffer>((resolve) => { finish = resolve; });
+		const delayed = file('a.png');
+		vi.spyOn(delayed, 'arrayBuffer').mockReturnValue(pending);
+		let credentials = { secretId: 'old-id', secretKey: 'old-key' };
+		const uploader = new TencentCosUploader(settings, { credentials: () => ({ ...credentials }) });
+		const upload = uploader.uploadFile(delayed);
+		settings.bucket = 'new-125';
+		credentials = { secretId: 'new-id', secretKey: 'new-key' };
+		finish(new TextEncoder().encode('data').buffer);
+		const result = await upload;
+		expect(result.object.bucket).toBe('b-125');
+		expect(cosMock.methods.getAuthorization).toHaveBeenCalledWith(expect.objectContaining({ SecretId: 'old-id', SecretKey: 'old-key' }));
+		await uploader.uploadFile(file('b.png'));
+		expect(cosMock.methods.getAuthorization).toHaveBeenCalledWith(expect.objectContaining({ SecretId: 'new-id', SecretKey: 'new-key' }));
 	});
 });

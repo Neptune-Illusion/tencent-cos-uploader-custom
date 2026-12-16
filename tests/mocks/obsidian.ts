@@ -24,7 +24,7 @@ export class TFile {
 	parent: { path: string } | null = null;
 }
 
-export class MarkdownView {}
+export class MarkdownView { }
 
 export interface RequestUrlResponse {
 	status: number;
@@ -46,7 +46,7 @@ export class Plugin {
 	constructor(
 		public app: unknown,
 		public manifest: unknown,
-	) {}
+	) { }
 	registerEvent = vi.fn();
 	registerDomEvent = vi.fn();
 	registerMarkdownPostProcessor = vi.fn();
@@ -61,12 +61,13 @@ export class PluginSettingTab {
 	constructor(
 		public app: unknown,
 		public plugin: unknown,
-	) {}
+	) { }
 }
 
 type Callback<T> = (value: T) => unknown;
 
 export class FakeTextComponent {
+	inputEl = { type: 'text', autocomplete: '' };
 	placeholder = '';
 	value = '';
 	changeHandler: Callback<string> | null = null;
@@ -208,10 +209,10 @@ export class Modal {
 	static lastInstance: Modal | null = null;
 	contentEl = {
 		empty: vi.fn(),
-		createEl: vi.fn(),
+		createEl: vi.fn(() => ({ textContent: '' })),
 		createDiv: vi.fn(() => ({})),
 	};
-	constructor(public app: unknown) {}
+	constructor(public app: unknown) { }
 	open(): void {
 		Modal.lastInstance = this;
 		(this as unknown as { onOpen(): void }).onOpen();

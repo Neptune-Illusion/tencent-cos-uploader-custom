@@ -46,7 +46,7 @@ describe('syncNoteAttachments：本地附件', () => {
 		);
 		const [file, context] = uploader.uploadFile.mock.calls[0] ?? [];
 		expect(file).toMatchObject({ name: 'pic.png', type: 'image/png' });
-		expect(context).toEqual({ noteName: 'n', notePath: 'notes/n.md' });
+		expect(context).toEqual({ noteName: 'n', notePath: 'notes/n.md', folderPath: 'notes', vaultName: 'Test Vault' });
 		expect(Notice.messages).toEqual(['成功同步 1 个附件到 COS']);
 	});
 
@@ -147,6 +147,7 @@ describe('syncNoteAttachments：本地附件', () => {
 	it('上传器未初始化：抛出明确错误', async () => {
 		const { internals, plugin, contents } = await setup();
 		plugin.uploader = null;
+		plugin.settings.bucket = '';
 		contents.set(note, '![[pic.png]]');
 
 		await expect(internals.syncNoteAttachments(note)).rejects.toThrow(
@@ -373,6 +374,7 @@ describe('downloadCosAttachmentsInNote', () => {
 	it('上传器未初始化：抛出错误', async () => {
 		const { internals, plugin } = await setup();
 		plugin.uploader = null;
+		plugin.settings.bucket = '';
 
 		await expect(internals.downloadCosAttachmentsInNote(note)).rejects.toThrow(
 			'COS 上传器未初始化',
@@ -412,19 +414,19 @@ describe('file-menu', () => {
 		expect(Notice.messages).toEqual(['COS 上传器未初始化，请检查配置']);
 	});
 
-	it('“刷新图片有效期”：按文件名重新签名并替换链接', async () => {
+	it('“刷新图片有效期”：仅配置域名，按完整 key 重新签名', async () => {
 		const { collectMenuItems, contents, uploader } = await setup();
 		contents.set(
 			note,
-			'![a](https://h.com/images/a.png?old=1) 与 ![b](https://h.com/b%20c.png)',
+			'![a](https://cos/images/a.png?old=1) 与 ![b](https://cos/b%20c.png) 与 ![外部](https://h.com/external.png)',
 		);
 
 		await collectMenuItems('file-menu', note)[1]?.click();
 		await flushPromises();
 
-		expect(uploader.refreshSignedUrl.mock.calls.map((c) => c[0])).toEqual(['a.png', 'b c.png']);
+		expect(uploader.signObjectUrl.mock.calls.map((c) => c[0])).toEqual(['images/a.png', 'b c.png']);
 		expect(contents.get(note)).toBe(
-			'![a](https://new/a.png) 与 ![b](https://new/b c.png)',
+			'![a](https://new/images/a.png) 与 ![b](https://new/b c.png) 与 ![外部](https://h.com/external.png)',
 		);
 		expect(Notice.messages).toContain('所有图片链接有效期已刷新');
 	});
@@ -432,7 +434,7 @@ describe('file-menu', () => {
 	it('“刷新图片有效期”：替换内容中的 $ 不会被当作特殊替换模式', async () => {
 		const { collectMenuItems, contents, uploader } = await setup();
 		uploader.refreshSignedUrl.mockResolvedValue('https://new/$&-$1.png');
-		contents.set(note, '![a](https://h.com/a.png)');
+		contents.set(note, '![a](https://cos/a.png)');
 
 		await collectMenuItems('file-menu', note)[1]?.click();
 		await flushPromises();
@@ -450,10 +452,10 @@ describe('file-menu', () => {
 
 		Notice.reset();
 		uploader.refreshSignedUrl.mockRejectedValue(new Error('sign error'));
-		contents.set(note, '![a](https://h.com/a.png)');
+		contents.set(note, '![a](https://cos/a.png)');
 		await collectMenuItems('file-menu', note)[1]?.click();
 		await flushPromises();
-		expect(Notice.messages).toEqual(['刷新图片 https://h.com/a.png 失败: sign error']);
+		expect(Notice.messages).toEqual(['刷新图片 a.png 失败: sign error']);
 		expect(app.vault.modify).not.toHaveBeenCalled();
 	});
 });

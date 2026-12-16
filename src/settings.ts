@@ -1,19 +1,20 @@
 import { App, Notice, PluginSettingTab, Setting, debounce } from 'obsidian';
 import type TencentCosPlugin from './main';
 import type { TencentCosSettings } from './types';
+import { buildPublicUrl, validateCustomDomain } from './domain-policy';
 
 /** 设置中类型为 string 的字段 */
 type StringSettingKey = {
 	[K in keyof TencentCosSettings]: TencentCosSettings[K] extends string
-		? K
-		: never;
+	? K
+	: never;
 }[keyof TencentCosSettings];
 
 /** 设置中类型为 boolean 的字段 */
 type BooleanSettingKey = {
 	[K in keyof TencentCosSettings]: TencentCosSettings[K] extends boolean
-		? K
-		: never;
+	? K
+	: never;
 }[keyof TencentCosSettings];
 
 interface TextSettingOptions {
@@ -111,7 +112,7 @@ export class TencentCosSettingTab extends PluginSettingTab {
 		this.addTextSetting({
 			key: 'secretKey',
 			name: 'Secret Key',
-			desc: '腾讯云 API 密钥 Secret Key',
+			desc: '未开启加密时 SecretKey 将以明文保存在 data.json；开启加密后输入框不展示会话密钥。',
 			placeholder: '输入 Secret Key',
 			reinitUploader: true,
 		});
@@ -126,9 +127,9 @@ export class TencentCosSettingTab extends PluginSettingTab {
 		this.addTextSetting({
 			key: 'customDomain',
 			name: '自定义域名',
-			desc: '可选。生成链接时使用此域名，例如：https://img.example.com。若仅配置 HTTP，可填写 http://img.example.com；未写协议时默认 HTTPS。',
+			desc: '可选。生成链接时使用此域名，例如：https://img.example.com。若仅配置 HTTP，可填写 http://img.example.com；必须填写协议且仅含 origin；其它 CDN 需显式授权。',
 			placeholder: '例如：https://img.example.com',
-			normalize: (value) => value.trim().replace(/\/+$/, ''),
+			normalize: (value) => value.trim(),
 		});
 		this.addTextSetting({
 			key: 'prefix',
@@ -153,7 +154,7 @@ export class TencentCosSettingTab extends PluginSettingTab {
 		this.addTextSetting({
 			key: 'namingPattern',
 			name: '上传命名模板',
-			desc: '支持子目录和变量：{year}、{month}/{mon}、{day}、{timestamp}、{notename}、{counter}、{random}、{filename}（含扩展名）、{basename}、{ext}。例如：{year}/{mon}/{day}/{filename} 或 {notename}-{counter}{ext}。',
+			desc: '支持子目录和变量：{year}、{month}/{mon}、{day}、{timestamp}、{notename}、{counter}、{random}、{filename}（含扩展名）、{basename}、{ext}、{folder}、{vault}、{hash}、{hash8}。例如：{year}/{mon}/{day}/{filename} 或 {notename}-{counter}{ext}。',
 			placeholder: '{notename}-{timestamp}-{counter}',
 		});
 		this.addToggleSetting({
@@ -181,6 +182,8 @@ export class TencentCosSettingTab extends PluginSettingTab {
 			normalize: (value) => value,
 			multiline: true,
 		});
+		this.addToggleSetting({ key: 'verifyAfterUpload', name: '上传与下载完整性校验', desc: '默认开启：上传后 HEAD 校验长度与 MD5，必要时完整回读；下载验证通过后才写文件。增加对象读取请求和内存开销。' });
+		this.addDomainAndSecuritySettings();
 		this.addTestConnectionSetting();
 	}
 
@@ -196,9 +199,17 @@ export class TencentCosSettingTab extends PluginSettingTab {
 		} = options;
 
 		const onChange = async (value: string): Promise<void> => {
-			this.plugin.settings[key] = normalize(value);
-			await this.plugin.saveSettings();
-			if (reinitUploader) this.reinitUploader();
+			const normalized = normalize(value);
+			if (key === 'secretKey' && this.plugin.settings.encryptSecretKey) return;
+			if (key === 'customDomain') {
+				const validation = validateCustomDomain(normalized, this.plugin.settings);
+				if (!validation.valid) { new Notice(validation.reason); return; }
+				this.plugin.settings.customDomain = validation.origin ?? '';
+			} else Object.assign(this.plugin.settings, { [key]: normalized });
+			try {
+				await this.plugin.saveSettings();
+				if (reinitUploader) this.reinitUploader();
+			} catch { new Notice('设置保存失败，已保留上一个有效配置'); }
 		};
 
 		const setting = new Setting(this.containerEl)
@@ -212,12 +223,53 @@ export class TencentCosSettingTab extends PluginSettingTab {
 					.onChange(onChange),
 			);
 		} else {
-			setting.addText((text) =>
-				text
-					.setPlaceholder(placeholder)
-					.setValue(this.plugin.settings[key])
-					.onChange(onChange),
-			);
+			setting.addText((text) => {
+				if (key === 'secretKey') text.inputEl.type = 'password';
+				text.setPlaceholder(placeholder).setValue(key === 'secretKey' && this.plugin.settings.encryptSecretKey ? '' : this.plugin.settings[key]).onChange(onChange);
+			});
+		}
+	}
+
+	private addDomainAndSecuritySettings(): void {
+		this.addToggleSetting({
+			key: 'allowCustomCdnDomain', name: '允许自定义 CDN 域名',
+			desc: '风险：仅授权你控制且正确回源的完整 origin。私有链接可用性取决于 CDN 签名透传配置；不会向 CDN 发送 Authorization。'
+		});
+		new Setting(this.containerEl).setName('测试链接').setDesc('仅预览示例链接结构，不发起上传或连接请求。')
+			.addButton((button) => button.setButtonText('预览测试链接').onClick(() => {
+				try { new Notice(buildPublicUrl(this.plugin.settings, '示例/hash8-test.png', (message) => new Notice(message))); }
+				catch { new Notice('请先配置合法的 Bucket 和 Region'); }
+			}));
+		const encrypted = this.plugin.settings.encryptSecretKey;
+		new Setting(this.containerEl).setName('密钥加密存储').setDesc(encrypted ? '已开启。主密码仅用于本会话，锁定后需重新输入。' : '未开启：data.json 中的主桶及备份 SecretKey 为明文。')
+			.addButton((button) => button.setButtonText(encrypted ? '修改主密码' : '设置主密码').onClick(async () => {
+				try { await this.plugin.manageMasterPassword(encrypted ? 'change' : 'set'); this.display(); }
+				catch (error) { new Notice(error instanceof Error ? error.message : '密码操作失败'); }
+			}));
+		if (encrypted) {
+			new Setting(this.containerEl).setName('会话密钥').addButton((button) => button.setButtonText('解锁').onClick(async () => {
+				button.setDisabled(true);
+				try { await this.plugin.ensureUploader('手动解锁主桶和独立备份账号'); new Notice('COS 密钥已解锁'); }
+				catch (error) { new Notice(error instanceof Error ? error.message : '解锁失败'); }
+				finally { button.setDisabled(false); }
+			})).addButton((button) => button.setButtonText('锁定').onClick(() => this.plugin.lockCredentials()));
+			new Setting(this.containerEl).setName('清除主密码').setDesc('验证当前主密码后，将主桶和备份密钥写回明文。')
+				.addButton((button) => button.setButtonText('清除加密').onClick(async () => {
+					try { await this.plugin.manageMasterPassword('clear'); this.display(); }
+					catch (error) { new Notice(error instanceof Error ? error.message : '清除失败'); }
+				}));
+			for (const role of ['primary', 'backup'] as const) {
+				let pending = '';
+				new Setting(this.containerEl).setName(role === 'primary' ? '更新主桶 SecretKey' : '更新备份 SecretKey')
+					.setDesc('输入新密钥后点击保存；需要再次验证当前主密码，不显示已有密钥。')
+					.addText((text) => { text.inputEl.type = 'password'; text.onChange((value) => { pending = value; }); })
+					.addButton((button) => button.setButtonText('保存密文').onClick(async () => {
+						button.setDisabled(true);
+						try { await this.plugin.updateSecret(role, pending); pending = ''; this.display(); }
+						catch (error) { new Notice(error instanceof Error ? error.message : '保存失败'); }
+						finally { button.setDisabled(false); }
+					}));
+			}
 		}
 	}
 
@@ -265,8 +317,8 @@ export class TencentCosSettingTab extends PluginSettingTab {
 				dropdown
 					.setValue(String(this.plugin.settings.expiration))
 					.onChange(async (value) => {
-						const seconds = parseInt(value, 10);
-						if (Number.isNaN(seconds) || seconds <= 0) {
+						const seconds = Number(value);
+						if (!EXPIRATION_OPTIONS.some(([days]) => String(days * SECONDS_PER_DAY) === value)) {
 							new Notice('请选择有效的时间选项');
 							return;
 						}
@@ -285,6 +337,9 @@ export class TencentCosSettingTab extends PluginSettingTab {
 		button?.setButtonText('测试中...');
 
 		try {
+			if (this.plugin.settings.encryptSecretKey) {
+				await this.plugin.ensureUploader('检查 COS 权限');
+			}
 			let { uploader } = this.plugin;
 			if (!uploader) {
 				await this.plugin.initUploader({ silent: false });
@@ -294,11 +349,21 @@ export class TencentCosSettingTab extends PluginSettingTab {
 				new Notice('请先配置COS设置');
 				return;
 			}
+			if (typeof uploader.testCapabilities === 'function') {
+				const capabilities = await uploader.testCapabilities();
+				new Notice(capabilities.list === 'ok'
+					? 'ListObjects 权限正常；上传与对象读取能力尚未验证'
+					: capabilities.list === 'denied' ? '缺少 ListBucket/ListObjects 权限；上传未被禁用，对象读写能力尚未验证'
+						: '暂时无法确认列举权限；对象读写能力尚未验证');
+				return;
+			}
 			new Notice(
 				(await uploader.testConnection())
 					? 'COS连接测试成功！'
 					: 'COS连接测试失败，请检查控制台日志',
 			);
+		} catch (error) {
+			new Notice(error instanceof Error ? error.message : '权限检查失败');
 		} finally {
 			this.isTesting = false;
 			button?.setDisabled(false);
@@ -309,7 +374,7 @@ export class TencentCosSettingTab extends PluginSettingTab {
 	private addTestConnectionSetting(): void {
 		new Setting(this.containerEl)
 			.setName('测试上传')
-			.setDesc('测试COS连接和上传功能')
+			.setDesc('只读检查 ListObjects 权限，不验证上传权限；缺少 ListBucket 不会禁用上传。')
 			.addButton((button) => {
 				button.setButtonText('测试连接').onClick(() => {
 					void this.testConnection(button);

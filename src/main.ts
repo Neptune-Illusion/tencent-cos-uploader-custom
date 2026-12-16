@@ -14,7 +14,10 @@ import {
 	extractAttachmentLinks,
 } from './attachment-links';
 import { ImageResizer } from './image-resizer';
-import { confirmOperation } from './modal';
+import { escapeMarkdownAlt } from './naming';
+import { confirmOperation, requestMasterPassword } from './modal';
+import { CredentialVault } from './credential-vault';
+import { normalizeSettings, SettingsStore } from './settings-store';
 import { TencentCosSettingTab } from './settings';
 import {
 	DEFAULT_SETTINGS,
@@ -53,14 +56,22 @@ interface LocalUploadPhaseResult extends UploadPhaseResult {
 
 type EditorInfo = MarkdownView | MarkdownFileInfo;
 
-function toNoteContext(file: TFile): NoteContext {
-	return { noteName: file.basename || '未命名', notePath: file.path };
+function toNoteContext(file: TFile, vaultName: string): NoteContext {
+	return {
+		noteName: file.basename || '未命名', notePath: file.path,
+		folderPath: file.parent?.path === '/' ? '' : file.parent?.path ?? '', vaultName
+	};
 }
 
 export default class TencentCosPlugin extends Plugin {
 	override settings: TencentCosSettings = { ...DEFAULT_SETTINGS };
 	uploader: TencentCosUploader | null = null;
 
+	private settingsStore: SettingsStore | null = null;
+	credentialVault: CredentialVault | null = null;
+	private readonly pendingLockedUploads = new Map<string, string>();
+	private unloaded = false;
+	private credentialGeneration = 0;
 	private readonly pendingAutoUploads = new Map<string, number>();
 	/** 首次完成配置并连接成功时，提示一次“配置已完成” */
 	private awaitingFirstSetup = false;
@@ -93,6 +104,9 @@ export default class TencentCosPlugin extends Plugin {
 	}
 
 	override onunload(): void {
+		this.unloaded = true;
+		this.lockCredentials();
+		this.pendingLockedUploads.clear();
 		for (const timer of this.pendingAutoUploads.values()) {
 			window.clearTimeout(timer);
 		}
@@ -101,45 +115,114 @@ export default class TencentCosPlugin extends Plugin {
 	}
 
 	async loadSettings(): Promise<void> {
-		const saved = (await this.loadData()) as Partial<TencentCosSettings> | null;
-		this.settings = { ...DEFAULT_SETTINGS, ...saved };
+		this.settings = normalizeSettings(await this.loadData(), (message) => new Notice(message));
+		this.settingsStore = new SettingsStore(this.settings, (settings) => this.saveData(settings));
+		this.credentialVault = new CredentialVault(this.settingsStore);
+		if (this.settingsStore.recoveryRequired) new Notice('密文配置损坏，请恢复原数据；已阻止自动保存和凭据请求');
 	}
-
+	private services(): { store: SettingsStore; vault: CredentialVault } {
+		this.settingsStore ??= new SettingsStore(this.settings, (settings) => this.saveData(settings));
+		this.credentialVault ??= new CredentialVault(this.settingsStore);
+		return { store: this.settingsStore, vault: this.credentialVault };
+	}
 	async saveSettings(): Promise<void> {
-		await this.saveData(this.settings);
+		const { store } = this.services();
+		const previous = store.value;
+		const credentialChanged = ['secretId', 'secretKey', 'backupSecretId', 'backupSecretKey', 'bucket', 'region'].some(
+			(key) => previous[key as keyof TencentCosSettings] !== this.settings[key as keyof TencentCosSettings]);
+		if (credentialChanged) this.lockCredentials();
+		try { Object.assign(this.settings, await store.save(this.settings)); }
+		catch (error) { Object.assign(this.settings, store.value); throw error; }
 	}
-
-	/** （重新）创建上传器并测试连接；配置不完整时跳过。`options.silent = true` 时不弹失败通知（用于启动阶段） */
+	lockCredentials(): void {
+		this.credentialGeneration++;
+		this.uploader = null;
+		this.credentialVault?.lock();
+	}
+	async manageMasterPassword(mode: 'set' | 'change' | 'clear'): Promise<void> {
+		const fields = await requestMasterPassword(this.app, mode === 'clear' ? 'unlock' : mode,
+			mode === 'clear' ? '清除主密码前验证身份' : mode === 'set' ? '设置主密码' : '修改主密码');
+		if (!fields) return;
+		if (mode === 'clear' && !await confirmOperation(this.app, '清除密钥加密', '将主桶和独立备份 SecretKey 写回明文。确认继续？')) return;
+		const { store, vault } = this.services();
+		// 当前表单的普通字段先串行保存；密文事务自身只在持久化成功后切换。
+		await this.saveSettings();
+		if (mode === 'set') await vault.setMasterPassword(fields.password, fields.confirmation);
+		else if (mode === 'change') await vault.changeMasterPassword(fields.oldPassword, fields.password, fields.confirmation);
+		else await vault.clearMasterPassword(fields.password);
+		Object.assign(this.settings, store.value);
+		this.lockCredentials();
+  if (mode === 'clear' && !this.unloaded) await this.initUploader({ silent: true });
+	}
+	async updateSecret(role: 'primary' | 'backup', value: string): Promise<void> {
+		const { store, vault } = this.services();
+		let password: string | undefined;
+		if (this.settings.encryptSecretKey) {
+			const fields = await requestMasterPassword(this.app, 'unlock', '验证主密码以更新密文 SecretKey');
+			if (!fields) return;
+			password = fields.password;
+		}
+		await vault.updateSecret(role, value, password);
+		Object.assign(this.settings, store.value);
+		this.lockCredentials();
+	}
 	async initUploader(options?: { silent?: boolean }): Promise<void> {
+		this.uploader = null;
 		if (!this.isConfigured()) return;
-		const silent = options?.silent ?? false;
-
+		const { vault } = this.services();
+		if (vault.state !== 'plain' && vault.state !== 'unlocked') return;
 		try {
-			this.uploader = new TencentCosUploader(this.settings);
-			if (await this.uploader.testConnection()) {
-				if (this.awaitingFirstSetup) {
-					new Notice('腾讯云 COS 配置已完成！');
-					this.awaitingFirstSetup = false;
-				}
-			} else if (!silent) {
-				new Notice('COS连接测试失败，请检查配置');
-			}
-		} catch (error) {
-			console.error('COSUploader初始化失败:', error);
-			if (!silent) {
-				new Notice(`插件初始化失败：${getErrorMessage(error)}`);
-			}
+			const uploader = this.createUploader();
+			this.uploader = uploader;
+			if (await uploader.testConnection()) {
+				if (this.awaitingFirstSetup) { new Notice('腾讯云 COS 配置已完成！'); this.awaitingFirstSetup = false; }
+			} else if (!options?.silent) new Notice('COS连接测试失败，请检查配置');
+		} catch {
+			console.error('COSUploader初始化失败：请检查凭据和配置');
+			if (!options?.silent) new Notice('插件初始化失败：请先配置腾讯云 SecretId 和 SecretKey');
 		}
 	}
-
-	private isConfigured(): boolean {
-		const { secretId, secretKey, bucket, region } = this.settings;
-		return Boolean(secretId && secretKey && bucket && region);
+	private createUploader(): TencentCosUploader {
+		const { vault } = this.services();
+		return new TencentCosUploader(this.settings, { credentials: () => vault.getCredentials(), warn: (message) => new Notice(message) });
 	}
-
-	private requireUploader(): TencentCosUploader {
-		if (!this.uploader) throw new Error(UPLOADER_NOT_READY);
+	private isConfigured(): boolean {
+		const { secretId, secretKey, bucket, region, encryptSecretKey, secretKeyEncrypted } = this.settings;
+		return Boolean(secretId && (encryptSecretKey ? secretKeyEncrypted : secretKey) && bucket && region);
+	}
+	async ensureUploader(reason = '执行 COS 操作'): Promise<TencentCosUploader> {
+		if (this.unloaded) throw new Error('插件已卸载');
+		if (this.uploader) return this.uploader;
+		if (!this.isConfigured()) throw new Error(UPLOADER_NOT_READY);
+		const { vault } = this.services();
+		if (!await vault.ensureUnlocked(async () => (await requestMasterPassword(this.app, 'unlock', reason))?.password ?? null)) {
+			throw new Error('已取消密钥解锁，原文和本地文件已保留');
+		}
+		if (this.unloaded) throw new Error('插件已卸载');
+		this.uploader ??= this.createUploader();
+		void this.resumeLockedUploads();
 		return this.uploader;
+	}
+	private assertOperationActive(generation: number): void {
+		if (this.unloaded || generation !== this.credentialGeneration) throw new Error('密钥已锁定、配置已变更或插件已卸载，已保留原文和本地文件');
+	}
+	private async requireUploader(): Promise<TencentCosUploader> { return this.ensureUploader(); }
+	private async tryEnsureUploader(message = UPLOADER_NOT_READY): Promise<TencentCosUploader | null> {
+		if (!this.uploader && !this.settings.encryptSecretKey) { new Notice(message); return null; }
+		try { return await this.ensureUploader(); }
+		catch (error) { new Notice(getErrorMessage(error)); return null; }
+	}
+	private isLocked(): boolean {
+		return this.settings.encryptSecretKey && this.credentialVault?.state !== 'unlocked';
+	}
+	private async resumeLockedUploads(): Promise<void> {
+		if (this.settings.manualUploadMode || this.isLocked() || this.unloaded) return;
+		for (const [path, notePath] of this.pendingLockedUploads) {
+			this.pendingLockedUploads.delete(path);
+			const file = this.app.vault.getAbstractFileByPath(path);
+			const note = this.app.vault.getAbstractFileByPath(notePath);
+			if (file instanceof TFile && note instanceof TFile && note.extension === 'md') await this.runAutoUpload(file, 0, note);
+		}
 	}
 
 	// ---------------------------------------------------------------------
@@ -169,6 +252,7 @@ export default class TencentCosPlugin extends Plugin {
 				const files = Array.from(event.dataTransfer?.files ?? []);
 				if (files.length === 0 || this.settings.manualUploadMode) return;
 
+				if (this.isLocked()) { new Notice('COS 密钥已锁定，请先在设置中解锁；附件将保存在本地'); return; }
 				event.preventDefault();
 				event.stopPropagation();
 				void this.uploadFilesIntoEditor(files, editor, info);
@@ -186,6 +270,7 @@ export default class TencentCosPlugin extends Plugin {
 				).filter((file) => this.isUploadableFile(file));
 				if (files.length === 0) return;
 
+				if (this.isLocked()) { new Notice('COS 密钥已锁定，请先在设置中解锁；附件将保存在本地'); return; }
 				event.preventDefault();
 				void this.uploadFilesIntoEditor(files, editor, info);
 			}),
@@ -206,7 +291,7 @@ export default class TencentCosPlugin extends Plugin {
 						.setTitle('上传附件到 COS')
 						.setIcon('upload-cloud')
 						.onClick(() => {
-							void this.uploadSelectedLinks(
+							return this.uploadSelectedLinks(
 								editor,
 								info,
 								selection,
@@ -228,7 +313,7 @@ export default class TencentCosPlugin extends Plugin {
 						.setTitle('本地附件转存 COS')
 						.setIcon('upload-cloud')
 						.onClick(() => {
-							void this.syncNoteFromMenu(file);
+							return this.syncNoteFromMenu(file);
 						}),
 				);
 				menu.addItem((item) =>
@@ -236,7 +321,7 @@ export default class TencentCosPlugin extends Plugin {
 						.setTitle('刷新图片有效期')
 						.setIcon('refresh-cw')
 						.onClick(() => {
-							void this.refreshNoteImageExpiry(file);
+							return this.refreshNoteImageExpiry(file);
 						}),
 				);
 			}),
@@ -248,10 +333,7 @@ export default class TencentCosPlugin extends Plugin {
 			id: 'sync-all-vault-attachments-to-cos',
 			name: '批量同步库内附件到 COS',
 			callback: async () => {
-				if (!this.uploader) {
-					new Notice('请先配置 COS 设置');
-					return;
-				}
+				if (!await this.tryEnsureUploader('请先配置 COS 设置')) return;
 				const confirmed = await confirmOperation(
 					this.app,
 					'批量同步附件',
@@ -265,10 +347,7 @@ export default class TencentCosPlugin extends Plugin {
 			id: 'download-all-cos-attachments-to-vault',
 			name: '批量下载 COS 附件到本地',
 			callback: async () => {
-				if (!this.uploader) {
-					new Notice('请先配置 COS 设置');
-					return;
-				}
+				if (!await this.tryEnsureUploader('请先配置 COS 设置')) return;
 				const confirmed = await confirmOperation(
 					this.app,
 					'批量下载 COS 附件',
@@ -297,21 +376,19 @@ export default class TencentCosPlugin extends Plugin {
 			new Notice('未找到当前文件');
 			return;
 		}
-		const { uploader } = this;
-		if (!uploader) {
-			new Notice('COS上传器未初始化，请检查配置');
-			console.error('Uploader not initialized');
-			return;
-		}
+		const uploader = await this.tryEnsureUploader('COS上传器未初始化，请检查配置');
+		if (!uploader) return;
+		const generation = this.credentialGeneration;
 
-		const context = toNoteContext(note);
+		const context = toNoteContext(note, this.app.vault.getName());
 		for (const file of uploadable) {
 			const isImage = file.type.startsWith('image/');
 			try {
 				const result = await uploader.uploadFile(file, context);
 				const link = isImage
-					? `![${result.displayName}](${result.url})`
-					: `[${file.name}](${result.url})`;
+					? `![${escapeMarkdownAlt(result.displayName)}](${result.url})`
+					: `[${escapeMarkdownAlt(file.name)}](${result.url})`;
+				this.assertOperationActive(generation);
 				editor.replaceRange(link, editor.getCursor());
 				new Notice(`${isImage ? '图片' : '文件'}上传成功！`);
 			} catch (error) {
@@ -327,23 +404,23 @@ export default class TencentCosPlugin extends Plugin {
 		selection: string,
 		links: AttachmentLink[],
 	): Promise<void> {
-		if (!this.uploader) {
-			new Notice(UPLOADER_NOT_READY);
-			return;
-		}
+		if (!await this.tryEnsureUploader()) return;
 		const note = info.file;
 		if (!note) {
 			new Notice('未找到当前笔记');
 			return;
 		}
 
+		const generation = this.credentialGeneration;
 		const result = await this.uploadLocalAttachmentLinks(
 			note,
 			selection,
 			links,
 		);
 		if (result.uploadedCount > 0) {
+			this.assertOperationActive(generation);
 			editor.replaceSelection(result.content);
+			this.assertOperationActive(generation);
 			await this.deleteLocalAttachments(result.uploadedFiles);
 			new Notice(
 				`成功上传 ${result.uploadedCount} 个附件到 COS${result.failedCount > 0 ? `，${result.failedCount} 个失败` : ''}`,
@@ -354,10 +431,7 @@ export default class TencentCosPlugin extends Plugin {
 	}
 
 	private async syncNoteFromMenu(note: TFile): Promise<void> {
-		if (!this.uploader) {
-			new Notice(UPLOADER_NOT_READY);
-			return;
-		}
+		if (!await this.tryEnsureUploader()) return;
 		try {
 			await this.syncNoteAttachments(note);
 		} catch (error) {
@@ -368,11 +442,9 @@ export default class TencentCosPlugin extends Plugin {
 
 	/** 重新签名笔记内所有图片链接，刷新有效期 */
 	private async refreshNoteImageExpiry(note: TFile): Promise<void> {
-		const { uploader } = this;
-		if (!uploader) {
-			new Notice(UPLOADER_NOT_READY);
-			return;
-		}
+		const uploader = await this.tryEnsureUploader();
+		if (!uploader) return;
+		const generation = this.credentialGeneration;
 
 		try {
 			const content = await this.app.vault.read(note);
@@ -387,20 +459,24 @@ export default class TencentCosPlugin extends Plugin {
 			let updated = content;
 			for (const url of imageUrls) {
 				try {
+					if (!uploader.isCosUrl(url)) continue;
+					const fullKey = uploader.getObjectKeyFromUrl(url);
+					if (!fullKey) throw new Error('无法解析 COS 对象路径');
 					const { pathname } = new URL(url);
 					const fileName = decodeURIComponent(
 						pathname.substring(pathname.lastIndexOf('/') + 1),
 					);
-					const signedUrl = await uploader.refreshSignedUrl(fileName);
+					const signedUrl = await uploader.signObjectUrl(fullKey);
 					updated = updated.replace(url, () => signedUrl);
 					new Notice(`图片 ${fileName} 有效期已刷新`);
 				} catch (error) {
-					new Notice(`刷新图片 ${url} 失败: ${getErrorMessage(error)}`);
+					new Notice(`刷新图片 ${uploader.getObjectKeyFromUrl(url) ?? '未知对象'} 失败: ${getErrorMessage(error)}`);
 					console.error('Refresh error:', error);
 				}
 			}
 
 			if (updated !== content) {
+				this.assertOperationActive(generation);
 				await this.app.vault.modify(note, updated);
 				new Notice('所有图片链接有效期已刷新');
 			}
@@ -483,8 +559,8 @@ export default class TencentCosPlugin extends Plugin {
 		content: string,
 		links: AttachmentLink[],
 	): Promise<LocalUploadPhaseResult> {
-		const uploader = this.requireUploader();
-		const context = toNoteContext(note);
+		const uploader = await this.requireUploader();
+		const context = toNoteContext(note, this.app.vault.getName());
 		const uploadedByPath = new Map<string, UploadResult>();
 		const uploadedFiles: TFile[] = [];
 
@@ -529,8 +605,8 @@ export default class TencentCosPlugin extends Plugin {
 		content: string,
 		links: AttachmentLink[],
 	): Promise<UploadPhaseResult> {
-		const uploader = this.requireUploader();
-		const context = toNoteContext(note);
+		const uploader = await this.requireUploader();
+		const context = toNoteContext(note, this.app.vault.getName());
 		const uploadedByUrl = new Map<string, UploadResult>();
 
 		let updated = content;
@@ -565,7 +641,7 @@ export default class TencentCosPlugin extends Plugin {
 					uploadedByUrl.set(link.path, result);
 				}
 
-				const replacement = `![${result.displayName}](${result.url})`;
+				const replacement = `![${escapeMarkdownAlt(result.displayName)}](${result.url})`;
 				updated = updated.replace(link.raw, () => replacement);
 				uploadedCount++;
 			} catch (error) {
@@ -582,6 +658,7 @@ export default class TencentCosPlugin extends Plugin {
 		note: TFile,
 		notify = true,
 	): Promise<SyncStats> {
+		const generation = this.credentialGeneration;
 		const original = await this.app.vault.read(note);
 		const links = extractAttachmentLinks(original);
 
@@ -596,8 +673,10 @@ export default class TencentCosPlugin extends Plugin {
 		const failedCount = local.failedCount + external.failedCount;
 
 		if (uploadedCount > 0) {
+			this.assertOperationActive(generation);
 			await this.app.vault.modify(note, external.content);
 			// 链接已成功写回笔记后才删除本地文件
+			this.assertOperationActive(generation);
 			await this.deleteLocalAttachments(local.uploadedFiles);
 			if (notify) {
 				new Notice(
@@ -668,9 +747,9 @@ export default class TencentCosPlugin extends Plugin {
 	private async downloadCosAttachmentsInNote(
 		note: TFile,
 	): Promise<{ downloadedCount: number; failedCount: number }> {
-		const { uploader } = this;
-		if (!uploader) throw new Error('COS 上传器未初始化');
+		const uploader = await this.ensureUploader();
 
+		const generation = this.credentialGeneration;
 		const original = await this.app.vault.read(note);
 		const cosLinks = extractAttachmentLinks(original).filter(
 			(link) => link.isExternal && uploader.isCosUrl(link.path),
@@ -694,7 +773,8 @@ export default class TencentCosPlugin extends Plugin {
 							sanitizeFileName(filenameFromUrl(link.path)),
 							note.path,
 						);
-					saved = await this.app.vault.createBinary(localPath, data);
+					this.assertOperationActive(generation);
+					saved = await this.app.vault.createBinary(localPath, data.bytes);
 					savedByUrl.set(link.path, saved);
 				}
 
@@ -711,7 +791,10 @@ export default class TencentCosPlugin extends Plugin {
 			}
 		}
 
-		if (updated !== original) await this.app.vault.modify(note, updated);
+		if (updated !== original) {
+			this.assertOperationActive(generation);
+			await this.app.vault.modify(note, updated);
+		}
 		return { downloadedCount, failedCount };
 	}
 
@@ -745,6 +828,11 @@ export default class TencentCosPlugin extends Plugin {
 	 * 因此最多重试几次等待链接出现，再自动上传。
 	 */
 	private scheduleAutoUpload(file: TFile, attempt = 0): void {
+		if (this.isLocked() && !this.settings.manualUploadMode && this.isUploadableAttachment(file)) {
+			const note = this.app.workspace.getActiveFile();
+			if (note?.extension === 'md') this.pendingLockedUploads.set(file.path, note.path);
+			return;
+		}
 		if (
 			this.settings.manualUploadMode ||
 			!this.uploader ||
@@ -762,10 +850,11 @@ export default class TencentCosPlugin extends Plugin {
 		this.pendingAutoUploads.set(file.path, timer);
 	}
 
-	private async runAutoUpload(file: TFile, attempt: number): Promise<void> {
+	private async runAutoUpload(file: TFile, attempt: number, originalNote?: TFile): Promise<void> {
 		this.pendingAutoUploads.delete(file.path);
 
-		const note = this.app.workspace.getActiveFile();
+		if (this.isLocked() || this.unloaded || this.settings.manualUploadMode) return;
+		const note = originalNote ?? this.app.workspace.getActiveFile();
 		if (!note || note.extension !== 'md') return;
 
 		try {
@@ -774,17 +863,20 @@ export default class TencentCosPlugin extends Plugin {
 				(candidate) =>
 					!candidate.isExternal &&
 					this.findAttachmentFile(candidate.path, note)?.path ===
-						file.path,
+					file.path,
 			);
 
 			if (link) {
+				const generation = this.credentialGeneration;
 				const result = await this.uploadLocalAttachmentLinks(
 					note,
 					content,
 					[link],
 				);
 				if (result.uploadedCount > 0) {
+					this.assertOperationActive(generation);
 					await this.app.vault.modify(note, result.content);
+					this.assertOperationActive(generation);
 					await this.deleteLocalAttachments(result.uploadedFiles);
 					new Notice(`已自动上传附件：${file.name}`);
 				}
@@ -795,7 +887,7 @@ export default class TencentCosPlugin extends Plugin {
 			return;
 		}
 
-		if (attempt < AUTO_UPLOAD_MAX_RETRIES) {
+		if (!originalNote && attempt < AUTO_UPLOAD_MAX_RETRIES) {
 			this.scheduleAutoUpload(file, attempt + 1);
 		}
 	}

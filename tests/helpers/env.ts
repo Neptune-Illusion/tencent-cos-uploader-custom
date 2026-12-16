@@ -92,6 +92,7 @@ function createApp(handlers: Map<string, Handler>, contents: Map<TFile, string>)
 			getActiveViewOfType: vi.fn(() => null),
 		},
 		vault: {
+			getName: vi.fn(() => 'Test Vault'),
 			on: vi.fn((name: string, callback: Handler) => {
 				handlers.set(`vault:${name}`, callback);
 				return { name };

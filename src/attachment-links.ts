@@ -1,5 +1,6 @@
 import type { TFile } from 'obsidian';
 import type { AttachmentLink, UploadResult } from './types';
+import { escapeMarkdownAlt } from './naming';
 import { hasFileExtension, isHttpUrl, isImageExtension } from './utils';
 
 /** `![[path|alt]]` / `[[path]]` */
@@ -67,13 +68,13 @@ type AttachmentFile = Pick<TFile, 'name' | 'extension'>;
 export function buildRemoteAttachmentLink(
 	link: AttachmentLink,
 	file: AttachmentFile,
-	uploaded: UploadResult,
+	uploaded: Pick<UploadResult, 'url' | 'displayName'>,
 ): string {
 	if (!isImageExtension(file.extension)) {
-		return `[${link.alt || file.name}](${uploaded.url})`;
+		return `[${escapeMarkdownAlt(link.alt || file.name)}](${uploaded.url})`;
 	}
 	const width = extractImageWidth(link);
-	return `![${uploaded.displayName}${width ? `*${width}` : ''}](${uploaded.url})`;
+	return `![${escapeMarkdownAlt(uploaded.displayName)}${width ? `*${width}` : ''}](${uploaded.url})`;
 }
 
 /** 构造指向本地附件的 wiki 链接，保留图片宽度 */
@@ -83,7 +84,7 @@ export function buildLocalAttachmentLink(
 	linktext: string,
 ): string {
 	if (!isImageExtension(file.extension)) {
-		return `[${link.alt || file.name}](${linktext})`;
+		return `[${escapeMarkdownAlt(link.alt || file.name)}](${linktext})`;
 	}
 	const width = extractImageWidth(link);
 	return `![[${linktext}${width ? `|${width}` : ''}]]`;

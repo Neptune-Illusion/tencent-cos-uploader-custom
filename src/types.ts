@@ -1,5 +1,59 @@
+export interface EncryptedSecret {
+	ciphertext: string;
+	iv: string;
+	salt: string;
+	iterations: number;
+}
+export type TargetRole = 'primary' | 'backup';
+export type VerificationState = 'verified' | 'skipped';
+export interface Credentials { secretId: string; secretKey: string }
+export interface ObjectRef {
+	bucket: string; region: string; prefix: string; key: string; relativeKey: string;
+}
+export interface PreparedAsset {
+	bytes: ArrayBuffer; filename: string; extension: string; contentType: string;
+	md5: string; size: number; sourcePath?: string; sourceMd5?: string; warnings: string[];
+}
+export interface TransferFailure {
+	notePath?: string; line?: number; raw?: string; key?: string;
+	stage: 'resolve' | 'prepare' | 'upload' | 'verify' | 'backup' | 'download' | 'commit' | 'delete';
+	code: string; httpStatus?: number; reason: string; target: TargetRole;
+}
+export interface DownloadResult {
+	bytes: ArrayBuffer; headers: Record<string, string>; md5: string;
+	size: number; verification: VerificationState;
+}
+
 /** 插件持久化设置 */
 export interface TencentCosSettings {
+	settingsVersion: number;
+	verifyAfterUpload: boolean;
+	dedupeByHash: boolean;
+	batchConcurrency: number;
+	excludedFolders: string;
+	excludedTags: string;
+	deleteMode: 'trash' | 'permanent';
+	enableBackupBucket: boolean;
+	backupBucket: string;
+	backupRegion: string;
+	backupPrefix: string;
+	backupSecretId: string;
+	backupSecretKey: string;
+	backupCustomDomain: string;
+	backupFailurePolicy: 'warn' | 'abort';
+	compressImages: boolean;
+	imageQuality: number;
+	convertToWebp: boolean;
+	maxImageWidth: number;
+	maxImageHeight: number;
+	watermarkEnabled: boolean;
+	watermarkText: string;
+	watermarkOpacity: number;
+	watermarkPosition: 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right';
+	allowCustomCdnDomain: boolean;
+	encryptSecretKey: boolean;
+	secretKeyEncrypted: EncryptedSecret | null;
+	backupSecretKeyEncrypted: EncryptedSecret | null;
 	secretId: string;
 	secretKey: string;
 	bucket: string;
@@ -20,6 +74,16 @@ export interface TencentCosSettings {
 }
 
 export const DEFAULT_SETTINGS: TencentCosSettings = {
+	settingsVersion: 1,
+	verifyAfterUpload: true, dedupeByHash: true, batchConcurrency: 3,
+	excludedFolders: '', excludedTags: '', deleteMode: 'trash',
+	enableBackupBucket: false, backupBucket: '', backupRegion: '', backupPrefix: '',
+	backupSecretId: '', backupSecretKey: '', backupCustomDomain: '', backupFailurePolicy: 'warn',
+	compressImages: false, imageQuality: 85, convertToWebp: false,
+	maxImageWidth: 0, maxImageHeight: 0, watermarkEnabled: false, watermarkText: '',
+	watermarkOpacity: 0.35, watermarkPosition: 'bottom-right',
+	allowCustomCdnDomain: false, encryptSecretKey: false,
+	secretKeyEncrypted: null, backupSecretKeyEncrypted: null,
 	secretId: '',
 	secretKey: '',
 	bucket: '',
@@ -41,12 +105,21 @@ export const DEFAULT_SETTINGS: TencentCosSettings = {
 export interface NoteContext {
 	noteName: string;
 	notePath: string;
+	folderPath?: string;
+	vaultName?: string;
 }
 
 /** 单个文件上传结果 */
 export interface UploadResult {
 	url: string;
 	displayName: string;
+	object: ObjectRef;
+	md5: string;
+	size: number;
+	source: 'uploaded' | 'deduped';
+	verification: VerificationState;
+	backup: { status: 'disabled' | 'uploaded' | 'deduped' | 'failed'; object?: ObjectRef; error?: TransferFailure };
+	warnings: string[];
 }
 
 /** 从 Markdown 文本中解析出的附件链接 */

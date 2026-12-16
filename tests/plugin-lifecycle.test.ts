@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Notice, Platform } from './mocks/obsidian';
-import { confirmOperation } from '../src/modal';
+import { confirmOperation, requestMasterPassword } from '../src/modal';
+import { encryptSecret } from '../src/secret-crypto';
 import { DEFAULT_SETTINGS } from '../src/types';
 import {
 	CONFIGURED,
@@ -167,10 +168,10 @@ describe('initUploader', () => {
 		expect(plugin.uploader).not.toBeNull();
 	});
 
-	it('创建失败：提示错误原因，并保留旧上传器', async () => {
+	it('创建失败：提示错误原因，旧上传器必须失效', async () => {
 		vi.spyOn(console, 'error').mockImplementation(() => undefined);
 		const { plugin, useFakeUploader } = createEnv(CONFIGURED);
-		const previous = useFakeUploader();
+		useFakeUploader();
 		FakeUploader.constructorError = new Error('请先配置腾讯云 SecretId 和 SecretKey');
 
 		await plugin.initUploader();
@@ -178,7 +179,7 @@ describe('initUploader', () => {
 		expect(Notice.messages).toEqual([
 			'插件初始化失败：请先配置腾讯云 SecretId 和 SecretKey',
 		]);
-		expect(plugin.uploader).toBe(previous);
+		expect(plugin.uploader).toBeNull();
 	});
 
 	it('首次完成配置并连接成功时，只提示一次“配置已完成”', async () => {
@@ -333,5 +334,66 @@ describe('阅读模式图片宽度后处理', () => {
 	it('宽度小于 50、无后缀或无 alt 时不处理', async () => {
 		const images = await runPostProcessor(['tiny*20', 'plain', null]);
 		for (const img of images) expect(img.setCssStyles).not.toHaveBeenCalled();
+	});
+});
+
+describe('FR-10 encrypted startup and explicit unlock', () => {
+	async function encryptedEnv() {
+		const envelope = await encryptSecret('encrypted-key', 'pass', 'primary');
+		return createEnv({ ...CONFIGURED, secretKey: '', encryptSecretKey: true, secretKeyEncrypted: envelope });
+	}
+	it('密文启动不弹窗、不创建客户端、不测试连接；并发显式操作共用解锁', async () => {
+		const { plugin } = await encryptedEnv();
+		vi.mocked(requestMasterPassword).mockClear();
+		await plugin.onload();
+		expect(requestMasterPassword).not.toHaveBeenCalled();
+		expect(FakeUploader.instances).toHaveLength(0);
+		vi.mocked(requestMasterPassword).mockResolvedValueOnce({ password: 'pass', confirmation: '', oldPassword: '' });
+		const [first, second] = await Promise.all([plugin.ensureUploader(), plugin.ensureUploader()]);
+		expect(first).toBe(second);
+		expect(requestMasterPassword).toHaveBeenCalledTimes(1);
+		expect(FakeUploader.instances).toHaveLength(1);
+		expect(plugin.settings.secretKey).toBe('');
+		plugin.lockCredentials();
+		expect(plugin.uploader).toBeNull();
+		await expect(plugin.ensureUploader()).rejects.toThrow('取消');
+	});
+	it('错误密码/取消零客户端请求，卸载后禁止使用；损坏密文不能保存', async () => {
+		const { plugin } = await encryptedEnv();
+		await plugin.onload();
+		vi.mocked(requestMasterPassword).mockResolvedValueOnce({ password: 'wrong', confirmation: '', oldPassword: '' });
+		await expect(plugin.ensureUploader()).rejects.toThrow('解锁失败');
+		expect(FakeUploader.instances).toHaveLength(0);
+		plugin.onunload();
+		await expect(plugin.ensureUploader()).rejects.toThrow('卸载');
+		const corrupt = createEnv({ ...CONFIGURED, encryptSecretKey: true, secretKey: '', secretKeyEncrypted: null });
+		await corrupt.plugin.onload();
+		await expect(corrupt.plugin.saveSettings()).rejects.toThrow('损坏');
+		expect(corrupt.pluginMocks.saveData).not.toHaveBeenCalled();
+	});
+	it('清除主密码验证身份并写回明文，恢复可用上传器', async () => {
+		const { plugin, pluginMocks } = await encryptedEnv();
+		await plugin.onload();
+		vi.mocked(requestMasterPassword).mockResolvedValueOnce({ password: 'pass', confirmation: '', oldPassword: '' });
+		await plugin.manageMasterPassword('clear');
+		expect(plugin.settings).toMatchObject({ encryptSecretKey: false, secretKey: 'encrypted-key', secretKeyEncrypted: null });
+		expect(pluginMocks.saveData).toHaveBeenLastCalledWith(expect.objectContaining({ encryptSecretKey: false, secretKey: 'encrypted-key' }));
+		expect(plugin.uploader).not.toBeNull();
+	});
+	it('锁定时粘贴与拖拽不拦截默认本地保存，也不打开后台密码框', async () => {
+		const { plugin, handler } = await encryptedEnv();
+		await plugin.onload();
+		vi.mocked(requestMasterPassword).mockClear();
+		const file = new File(['data'], 'pic.png', { type: 'image/png' });
+		const event = {
+			defaultPrevented: false, clipboardData: { files: [file] }, dataTransfer: { files: [file] },
+			preventDefault: vi.fn(), stopPropagation: vi.fn()
+		};
+		type Callback = (event: unknown, editor: unknown, info: unknown) => void;
+		handler<Callback>('editor-paste')(event, {}, { file: makeFile('note.md') });
+		handler<Callback>('editor-drop')(event, {}, { file: makeFile('note.md') });
+		expect(event.preventDefault).not.toHaveBeenCalled();
+		expect(requestMasterPassword).not.toHaveBeenCalled();
+		expect(FakeUploader.instances).toHaveLength(0);
 	});
 });
