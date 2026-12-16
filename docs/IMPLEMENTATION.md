@@ -274,9 +274,10 @@
 - 修改测试及替身：`tests/uploader.test.ts`、`tests/settings.test.ts`、`tests/modal.test.ts`、`tests/plugin-lifecycle.test.ts`、`tests/plugin-editor.test.ts`、`tests/plugin-sync.test.ts`、`tests/attachment-links.test.ts`、`tests/helpers/env.ts`、`tests/mocks/obsidian.ts`、`tests/mocks/modal.ts`、`tests/mocks/uploader.ts`。
 - 依赖与记录：`package.json`、`pnpm-lock.yaml`、`docs/IMPLEMENTATION.md`。
 
-## UI/UX 优化（v1.2.3 之后，未改版本号）
+## UI/UX 优化（1.2.4 / 1.2.5）
 
-- 设置页改为单页 9 个分组（连接与存储 / 上传行为 / 命名与图片处理 / 本地文件清理 / 批量与排除规则 / 内容去重 / 备份桶 / 密钥安全 / 连接测试），新增顶部状态概览（配置、上传模式、密钥、备份桶）与页面内连接测试状态；全部设置与说明保持直接可见，无折叠/标签页。分组标题使用带 `role="heading"` 的 div 以满足 `obsidianmd/settings-tab/no-manual-html-headings`。
+- 1.2.4：设置页重构为 9 个分组（连接与存储 / 上传行为 / 命名与图片处理 / 本地文件清理 / 批量与排除规则 / 内容去重 / 备份桶 / 密钥安全 / 连接测试），新增顶部状态概览（配置、上传模式、密钥、备份桶）与页面内连接测试状态；分组标题使用带 `role="heading"` 的 div 以满足 `obsidianmd/settings-tab/no-manual-html-headings`。
+- 1.2.5：设置页由单页长滚动改为顶部 9 个页签（参考 Claudian 的下划线页签样式：透明背景 + 底部强调线 + 强调色下划线，滚动时吸顶），每个页签只显示一个分组；页面仍一次性渲染全部面板并通过 `hidden` 属性切换，切换不重建控件、不丢失未保存输入，重绘后停留在当前页签；支持左右方向键 / Home / End 键盘切换并带 `tablist`/`tab`/`tabpanel` 语义。页签栏在窄容器自动换行；顶部状态概览压缩为紧凑单行。
 - 新增 `styles.css`（随 `main.js`/`manifest.json` 一同复制到测试库）：主题变量适配明暗两套主题；重置 1.15 `.setting-item` 卡片为组内分隔行；统一输入框/文本域/下拉框尺寸与边框（`--background-modifier-form-field`、`--input-radius`）；弹窗统一 `.cos-modal` 宽度（520 / 600px，移动端 100vw-24px）、滚动、按钮尺寸与关闭按钮对齐；报告文本域 `pre-wrap` 自动换行，消除长 URL 横向裁切。
 - 弹窗精简：批量完成后仅在存在失败/取消/未提交资源/备份警告时弹报告，全部成功只弹 Notice 汇总；“仅预演”不再叠加第二个相同内容的报告弹窗，改为 Notice；重复触发批量/链接体检不再重开进度弹窗。保留主密码输入、永久删除确认、批量预演确认、批量/体检进度与可复制报告、孤儿检测确认这些必要弹窗。
-- 校验：`pnpm test` 31 文件 / 733 用例通过；`pnpm build` 通过；`pnpm lint` 0 error（43 条既有 warning）。Mac 真实测试库 `~/obsidian-cos-test-vault` 的 Obsidian 1.15.1 中实测：设置页（明/暗主题多屏滚动与对齐/溢出检查）、主密码修改弹窗、永久删除确认弹窗、批量进度、批量预演、链接体检报告（含复制成功反馈）。测试后 `data.json` 未变（密文与加密开关保持原值），测试库 `cos-index.v1.json` 去重缓存因插件重载被清为空索引（仅 24h 缓存，无配置影响）。
+- 校验：`pnpm test` 31 文件 / 735 用例通过；`pnpm build`、`pnpm lint`（0 error）通过。Mac 真实测试库 `~/obsidian-cos-test-vault` 的 Obsidian 1.15.1 中实测：设置页 9 个页签切换（明/暗主题、滚动吸顶、无横向溢出）、主密码修改弹窗、永久删除确认弹窗、批量进度、批量预演、链接体检报告（含复制成功反馈）。测试后 `data.json` 未变（密文与加密开关保持原值），测试库 `cos-index.v1.json` 去重缓存因插件重载被清为空索引（仅 24h 缓存，无配置影响）。

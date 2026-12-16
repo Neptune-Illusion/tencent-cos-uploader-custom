@@ -12,15 +12,16 @@
 	padding-top: 28px;
 }
 
-/* 顶部状态概览 */
+/* 顶部状态概览（紧凑单行，放不下的部分自动换行） */
 .tencent-cos-settings .cos-hero {
 	position: relative;
 	display: flex;
-	flex-direction: column;
-	align-items: stretch;
-	gap: 10px;
-	padding: 18px 20px 16px 22px;
-	margin-bottom: 24px;
+	flex-wrap: wrap;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px 16px;
+	padding: 12px 16px 12px 20px;
+	margin-bottom: 10px;
 	border: 1px solid var(--cos-border);
 	border-radius: var(--cos-radius);
 	background: var(--background-primary);
@@ -37,12 +38,13 @@
 
 .tencent-cos-settings .cos-hero-head {
 	min-width: 0;
+	flex: 1 1 200px;
 }
 
 .tencent-cos-settings .cos-hero-title {
 	margin: 0;
 	padding: 0;
-	font-size: 20px;
+	font-size: 18px;
 	font-weight: 650;
 	line-height: 1.3;
 	letter-spacing: -0.01em;
@@ -50,28 +52,28 @@
 }
 
 .tencent-cos-settings .cos-hero-subtitle {
-	margin: 4px 0 0;
-	font-size: 12.5px;
-	line-height: 1.5;
+	margin: 2px 0 0;
+	font-size: 12px;
+	line-height: 1.45;
 	color: var(--text-muted);
 }
 
 .tencent-cos-settings .cos-pills {
 	display: flex;
 	flex-wrap: wrap;
-	gap: 6px;
+	gap: 5px;
 	align-items: center;
 }
 
 .tencent-cos-settings .cos-pill {
 	display: inline-flex;
 	align-items: center;
-	gap: 6px;
-	padding: 3px 10px;
+	gap: 5px;
+	padding: 2px 9px;
 	border: 1px solid var(--cos-border);
 	border-radius: 999px;
 	background: var(--background-secondary);
-	font-size: 11.5px;
+	font-size: 11px;
 	font-weight: 500;
 	line-height: 1.5;
 	white-space: nowrap;
@@ -93,6 +95,68 @@
 
 .tencent-cos-settings .cos-pill.is-warn {
 	color: var(--text-warning);
+}
+
+/* 页签栏（参考 Claudian：透明背景 + 底部强调线；滚动时吸顶，方便随时切换） */
+.tencent-cos-settings .cos-tabs {
+	position: sticky;
+	/* 容器 padding-top 为 28px，sticky 偏移以内容盒为基准，需负偏移才能贴住容器顶部 */
+	top: -28px;
+	z-index: 10;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 0 2px;
+	margin: 0 0 14px;
+	padding-top: 4px;
+	border-bottom: 1px solid var(--cos-border);
+	background: var(--background-primary);
+}
+
+.tencent-cos-settings .cos-tabs .cos-tab {
+	appearance: none;
+	height: auto;
+	min-height: 0;
+	margin: 0 0 -1px;
+	padding: 8px 12px;
+	border: none;
+	border-bottom: 2px solid transparent;
+	border-radius: 0;
+	background: transparent;
+	box-shadow: none;
+	color: var(--text-muted);
+	font-size: 13px;
+	font-weight: 500;
+	line-height: 1.4;
+	white-space: nowrap;
+	cursor: pointer;
+}
+
+.tencent-cos-settings .cos-tabs .cos-tab:hover,
+.tencent-cos-settings .cos-tabs .cos-tab:active {
+	background: transparent;
+	color: var(--text-normal);
+}
+
+.tencent-cos-settings .cos-tabs .cos-tab:focus-visible {
+	color: var(--text-normal);
+	box-shadow: none;
+	outline: 2px solid var(--interactive-accent);
+	outline-offset: -2px;
+	border-radius: 4px;
+}
+
+.tencent-cos-settings .cos-tabs .cos-tab.is-active {
+	color: var(--text-normal);
+	border-bottom-color: var(--interactive-accent);
+	font-weight: 600;
+}
+
+.tencent-cos-settings .cos-tab-panel {
+	margin-bottom: 28px;
+}
+
+.tencent-cos-settings .cos-tab-panel[hidden] {
+	display: none;
 }
 
 /* 分组 */
@@ -198,7 +262,7 @@
 }
 
 .tencent-cos-settings .cos-group-body .setting-item-control select.dropdown {
-	width: 220px;
+	width: 270px;
 	max-width: 100%;
 	height: 32px;
 	padding: 0 28px 0 10px;

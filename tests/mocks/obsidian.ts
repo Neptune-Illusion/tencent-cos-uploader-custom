@@ -14,6 +14,7 @@ export class FakeElement {
 	attrs: Record<string, string> = {};
 	parent: FakeElement | null = null;
 	private classes = new Set<string>();
+	private listeners = new Map<string, Array<(event: Record<string, unknown>) => void>>();
 	classList: { add: (...names: string[]) => void; remove: (...names: string[]) => void; contains: (name: string) => boolean; toggle: (name: string, force?: boolean) => void };
 
 	constructor(
@@ -68,6 +69,43 @@ export class FakeElement {
 	hasClass(name: string): boolean {
 		return this.classes.has(name);
 	}
+
+	addEventListener(type: string, listener: (event: Record<string, unknown>) => void): void {
+		const list = this.listeners.get(type) ?? [];
+		list.push(listener);
+		this.listeners.set(type, list);
+	}
+
+	removeAttribute(name: string): void {
+		delete this.attrs[name];
+	}
+
+	hasAttribute(name: string): boolean {
+		return name in this.attrs;
+	}
+
+	dispatchEvent(event: Record<string, unknown>): boolean {
+		const type = typeof event.type === 'string' ? event.type : '';
+		const payload = {
+			target: this,
+			currentTarget: this,
+			defaultPrevented: false,
+			preventDefault(this: { defaultPrevented: boolean }) { this.defaultPrevented = true; },
+			stopPropagation() { /* noop */ },
+			...event,
+		};
+		payload.preventDefault = Object.prototype.hasOwnProperty.call(event, 'preventDefault')
+			? (event.preventDefault as () => void)
+			: () => { payload.defaultPrevented = true; };
+		for (const listener of this.listeners.get(type) ?? []) listener(payload);
+		return !payload.defaultPrevented;
+	}
+
+	click(): void {
+		this.dispatchEvent({ type: 'click' });
+	}
+
+	focus(): void { /* noop for tests */ }
 
 	createEl(tag: string, options?: string | { cls?: string; text?: string; attr?: Record<string, string> }): FakeElement {
 		const el = new FakeElement(tag, options);

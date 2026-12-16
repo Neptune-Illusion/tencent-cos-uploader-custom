@@ -82,9 +82,27 @@ const REINIT_DEBOUNCE_MS = 2000;
 
 type PillTone = 'ok' | 'warn' | 'muted';
 
-/** 设置页：单页分组布局。所有分组直接展开，避免关键信息藏在标签页或折叠面板后面。 */
+type SettingsTabId = 'connection' | 'upload' | 'naming' | 'cleanup' | 'batch' | 'dedupe' | 'backup' | 'security' | 'check';
+
+/** 页签短标签；面板内仍显示完整分组标题与说明。 */
+const TAB_LABELS: Record<SettingsTabId, string> = {
+	connection: '连接',
+	upload: '上传',
+	naming: '命名与图片',
+	cleanup: '本地清理',
+	batch: '批量与排除',
+	dedupe: '去重',
+	backup: '备份',
+	security: '密钥安全',
+	check: '连接测试',
+};
+
+/** 设置页：顶部页签切换 9 个分组，每个页签只显示一个分组；面板全部渲染，切换不丢失未保存输入。 */
 export class TencentCosSettingTab extends PluginSettingTab {
 	private readonly reinitUploader: () => void;
+	private activeTab: SettingsTabId = 'connection';
+	private tabBarEl: HTMLElement | null = null;
+	private readonly tabRefs = new Map<SettingsTabId, { tab: HTMLElement; panel: HTMLElement }>();
 
 	constructor(
 		app: App,
@@ -104,8 +122,14 @@ export class TencentCosSettingTab extends PluginSettingTab {
 		const { containerEl } = this;
 		containerEl.empty();
 		containerEl.addClass('tencent-cos-settings');
-
+		containerEl.scrollTop = 0;
+		this.tabRefs.clear();
 		this.renderHero(containerEl);
+
+		const tabBar = containerEl.createDiv('cos-tabs');
+		tabBar.setAttr('role', 'tablist');
+		tabBar.setAttr('aria-label', '设置分组');
+		this.tabBarEl = tabBar;
 
 		const connection = this.addGroup(containerEl, 'connection', '连接与存储',
 			'主存储桶、访问域名与链接有效期。');
@@ -372,13 +396,65 @@ export class TencentCosSettingTab extends PluginSettingTab {
 		parent.createEl('span', { cls: `cos-pill is-${tone}`, text });
 	}
 
-	private addGroup(root: HTMLElement, id: string, title: string, desc: string): HTMLElement {
-		const section = root.createEl('section', { cls: 'cos-group' });
-		section.setAttribute('aria-labelledby', `cos-group-${id}`);
+	private addGroup(root: HTMLElement, id: SettingsTabId, title: string, desc: string): HTMLElement {
+		const active = id === this.activeTab;
+		const tab = (this.tabBarEl ?? root).createEl('button', {
+			cls: `cos-tab${active ? ' is-active' : ''}`,
+			text: TAB_LABELS[id],
+			attr: {
+				type: 'button',
+				role: 'tab',
+				id: `cos-tab-${id}`,
+				'aria-selected': active ? 'true' : 'false',
+				'aria-controls': `cos-panel-${id}`,
+				tabindex: active ? '0' : '-1',
+			},
+		});
+		const section = root.createEl('section', {
+			cls: `cos-group cos-tab-panel${active ? ' is-active' : ''}`,
+			attr: { id: `cos-panel-${id}`, role: 'tabpanel', 'aria-labelledby': `cos-tab-${id}` },
+		});
+		if (!active) section.setAttr('hidden', '');
 		const head = section.createDiv('cos-group-head');
 		head.createDiv({ cls: 'cos-group-title', text: title, attr: { id: `cos-group-${id}`, role: 'heading', 'aria-level': '3' } });
 		head.createEl('p', { cls: 'cos-group-desc', text: desc });
-		return section.createDiv('cos-group-body');
+		const body = section.createDiv('cos-group-body');
+		this.tabRefs.set(id, { tab, panel: section });
+		tab.addEventListener?.('click', () => this.selectTab(id));
+		tab.addEventListener?.('keydown', (event: KeyboardEvent) => this.onTabKeydown(event, id));
+		return body;
+	}
+
+	private selectTab(id: SettingsTabId): void {
+		if (id === this.activeTab) return;
+		this.activeTab = id;
+		for (const [key, refs] of this.tabRefs) {
+			const active = key === id;
+			refs.tab.toggleClass('is-active', active);
+			refs.tab.setAttr('aria-selected', active ? 'true' : 'false');
+			refs.tab.setAttr('tabindex', active ? '0' : '-1');
+			refs.panel.toggleClass('is-active', active);
+			if (active) refs.panel.removeAttribute?.('hidden');
+			else refs.panel.setAttr('hidden', '');
+		}
+		this.containerEl.scrollTop = 0;
+	}
+
+	private onTabKeydown(event: KeyboardEvent, id: SettingsTabId): void {
+		if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+		const ids = [...this.tabRefs.keys()];
+		const index = ids.indexOf(id);
+		if (index < 0) return;
+		event.preventDefault();
+		let next = index;
+		if (event.key === 'ArrowRight') next = (index + 1) % ids.length;
+		else if (event.key === 'ArrowLeft') next = (index - 1 + ids.length) % ids.length;
+		else if (event.key === 'Home') next = 0;
+		else next = ids.length - 1;
+		const target = ids[next];
+		if (!target) return;
+		this.selectTab(target);
+		this.tabRefs.get(target)?.tab.focus?.();
 	}
 
 	private addPreviewLinkSetting(container: HTMLElement): void {

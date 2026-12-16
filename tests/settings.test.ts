@@ -101,6 +101,60 @@ describe('display', () => {
 		expect(titles).toEqual(['连接与存储', '上传行为', '命名与图片处理', '本地文件清理', '批量与排除规则', '内容去重', '备份桶', '密钥安全', '连接测试']);
 		expect(root.findAll((el) => el.hasClass('cos-group')).length).toBe(9);
 		expect(root.findAll((el) => el.hasClass('cos-pill')).map((el) => el.textContent)).toEqual(['待配置', '上传模式：自动', '密钥：明文保存', '备份桶：未启用']);
+		// 9 个分组各对应一个页签：默认只显示第一个面板，其余面板 hidden 但控件已渲染
+		const tabs = root.findAll((el) => el.hasClass('cos-tab'));
+		expect(root.findAll((el) => el.hasClass('cos-tabs') && el.attrs.role === 'tablist')).toHaveLength(1);
+		expect(tabs.map((el) => el.textContent)).toEqual(['连接', '上传', '命名与图片', '本地清理', '批量与排除', '去重', '备份', '密钥安全', '连接测试']);
+		expect(tabs.map((el) => el.attrs.role)).toEqual(Array(9).fill('tab'));
+		expect(tabs[0]?.hasClass('is-active')).toBe(true);
+		expect(tabs[0]?.attrs['aria-selected']).toBe('true');
+		expect(tabs.slice(1).every((el) => el.attrs['aria-selected'] === 'false')).toBe(true);
+		const panels = root.findAll((el) => el.hasClass('cos-tab-panel'));
+		expect(panels).toHaveLength(9);
+		expect(panels.map((el) => el.hasAttribute('hidden'))).toEqual([false, true, true, true, true, true, true, true, true]);
+		expect(panels[0]?.attrs.role).toBe('tabpanel');
+		expect(tabs[0]?.attrs['aria-controls']).toBe(panels[0]?.attrs.id);
+	});
+
+	it('点击页签只切换当前分组面板，不重建控件', () => {
+		const { tab } = render();
+		const root = tab.containerEl as unknown as FakeElement;
+		const tabs = root.findAll((el) => el.hasClass('cos-tab'));
+		const panels = root.findAll((el) => el.hasClass('cos-tab-panel'));
+		const settingCount = Setting.instances.length;
+
+		tabs[4]?.click();
+
+		expect(tabs.map((el) => el.hasClass('is-active'))).toEqual([false, false, false, false, true, false, false, false, false]);
+		expect(tabs[4]?.attrs['aria-selected']).toBe('true');
+		expect(tabs[0]?.attrs['aria-selected']).toBe('false');
+		expect(panels.map((el) => el.hasAttribute('hidden'))).toEqual([true, true, true, true, false, true, true, true, true]);
+		expect(panels[4]?.hasClass('is-active')).toBe(true);
+		expect(Setting.instances.length).toBe(settingCount);
+
+		// 键盘左右/首尾导航
+		tabs[4]?.dispatchEvent({ type: 'keydown', key: 'ArrowRight' });
+		expect(tabs[5]?.hasClass('is-active')).toBe(true);
+		expect(panels[5]?.hasAttribute('hidden')).toBe(false);
+		tabs[5]?.dispatchEvent({ type: 'keydown', key: 'Home' });
+		expect(tabs[0]?.hasClass('is-active')).toBe(true);
+		tabs[0]?.dispatchEvent({ type: 'keydown', key: 'ArrowLeft' });
+		expect(tabs[8]?.hasClass('is-active')).toBe(true);
+	});
+
+	it('重绘设置页后停留在当前页签', () => {
+		const { tab } = render();
+		const root = tab.containerEl as unknown as FakeElement;
+		root.findAll((el) => el.hasClass('cos-tab'))[2]?.click();
+
+		tab.display();
+
+		const tabs = root.findAll((el) => el.hasClass('cos-tab'));
+		const panels = root.findAll((el) => el.hasClass('cos-tab-panel'));
+		expect(tabs[2]?.hasClass('is-active')).toBe(true);
+		expect(tabs[2]?.attrs['aria-selected']).toBe('true');
+		expect(panels[2]?.hasAttribute('hidden')).toBe(false);
+		expect(panels.filter((el) => !el.hasAttribute('hidden'))).toHaveLength(1);
 	});
 
 	it('顶部状态概览反映加密与备份桶状态', () => {
