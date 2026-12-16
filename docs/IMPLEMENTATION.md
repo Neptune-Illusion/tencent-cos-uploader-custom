@@ -1,3 +1,12 @@
+# Hermes 复核修复后的补充实测（2026-12-16，Mac 真实测试库）
+
+- 代码修复后 `pnpm test`：**31 个文件、731 个测试全部通过**；`pnpm build` 成功，main.js 重新部署到 `/Users/matcha/obsidian-cos-test-vault` 的 `tencent-cos-uploader-custom` 插件目录并重启加载。
+- B1 转义/实体保护实测：笔记 B 含 `[![e](b1/esc&#46;png)](https://example.com)` 与 `[![e2](b1/esc\.png)](https://example.com)`；对另一篇引用同一 `Inbox/b1/esc.png` 的笔记执行「上传当前笔记图片到 COS」后，图片改链成功，且 `Inbox/b1/esc.png` **仍保留未被删除**（共享附件保护生效）。
+- B3 下载编码实测：将 vault 附件目录设为 `My attachments`（含空格），对含 COS 图片链接的 `Inbox/FRB3.md` 执行 `downloadCosAttachmentsInNote`，结果 `downloadedCount=1, failedCount=0`；文件创建于 `My attachments/FRB1A-2026-1216-093137-1.webp`，笔记生成 `![[My attachments/FRB1A-2026-1216-093137-1.webp]]`（未百分号编码），Obsidian `metadataCache.getFirstLinkpathDest` 解析回同一文件路径。
+- 验收平台范围按用户指示：本次仅 macOS Obsidian 真实测试库；iOS/Android 真机未验证并已在 DESIGN/IMPLEMENTATION 记录。
+
+---
+
 # CODEX-REVIEW-2 剩余阻塞修复（2026-12-16，当前）
 
 本次按用户明确范围修复 B1/B3，并落实 B4 平台范围调整。只修改必要源码、测试与文档；不更新 `main.js`、manifest 版本或依赖，不降级已实现的全局限流与图片预算。
