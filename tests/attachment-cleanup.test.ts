@@ -74,14 +74,13 @@ describe('FR-06 cleanup eligibility and strategies', () => {
 	it('源 MD5 使用原图，上传返回不同处理后摘要仍安全清理', async () => {
 		const env = syncEnv({ deleteLocalAfterUpload: true }); await env.service.run(env.note); expect(env.app.fileManager.trashFile).toHaveBeenCalledExactlyOnceWith(env.pic);
 	});
-	it('无关笔记含 HTML 标签不阻断清理；文本含目标文件名时仍保守保留', async () => {
+	it('HTML 标签不作为图片引用，也不阻断清理', async () => {
 		const unrelated = makeFile('notes/formatting.md');
 		let env = syncEnv({ deleteLocalAfterUpload: true }); env.files.push(unrelated); env.contents.set(unrelated, '<font color="red">仅样式标签，无附件</font>');
 		await env.service.run(env.note); expect(env.app.fileManager.trashFile).toHaveBeenCalledExactlyOnceWith(env.pic);
-		const referencing = makeFile('notes/html-ref.md');
-		env = syncEnv({ deleteLocalAfterUpload: true }); env.files.push(referencing); env.contents.set(referencing, '<img src="assets/pic.png">');
-		const result = await env.service.run(env.note); expect(env.app.fileManager.trashFile).not.toHaveBeenCalled();
-		expect(result.failures.some(f => f.reason === '引用语法无法完整解析，保留附件')).toBe(true);
+		const htmlImg = makeFile('notes/html-ref.md');
+		env = syncEnv({ deleteLocalAfterUpload: true }); env.files.push(htmlImg); env.contents.set(htmlImg, '<img src="assets/pic.png">');
+		await env.service.run(env.note); expect(env.app.fileManager.trashFile).toHaveBeenCalledExactlyOnceWith(env.pic);
 	});
 });
 describe('directory identity and ambiguity', () => {

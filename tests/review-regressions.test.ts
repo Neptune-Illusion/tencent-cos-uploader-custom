@@ -30,8 +30,6 @@ const protectedTexts = [
 	'![pic][shared]\n[shared]: assets/pic.png',
 	'![shared][]\n[shared]: <assets/pic.png> "title"',
 	'![shared]\n[shared]: assets/pic.png',
-	'<img src="assets/pic.png">',
-	'[<img src="assets/pic.png">](https://example.com)',
 	'![pic](assets/bad%path.png)',
 	'![pic][unresolved]',
 ];

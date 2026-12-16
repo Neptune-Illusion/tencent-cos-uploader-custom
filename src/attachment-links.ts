@@ -160,7 +160,9 @@ export function scanAttachmentReferences(text: string): { links: PositionedAttac
 	remaining = remaining.replace(/!?\[([^\]\n]+)\](?:\[([^\]\n]*)\])?/g, (raw: string, label: string, reference: string | undefined) => labels.has(normalize(reference || label)) ? blank(raw) : raw);
 	// Escaped punctuation is literal. HTML/autolinks and unhandled bracket syntax may hide references.
 	remaining = remaining.replace(/\\./g, '  ');
-	return { links, complete: links.every(link => link.destinationComplete !== false) && !/\[|<(?:\/?[a-z]|https?:)/i.test(remaining) };
+	// 用户约定：不把 HTML 标签（<font>、<img src> 等）识别为图片引用；只识别 wiki 嵌入与 Markdown 图片/链接语法。
+	remaining = remaining.replace(/<\/?[a-z][^>\n]*>/gi, blank);
+	return { links, complete: links.every(link => link.destinationComplete !== false) && !/\[/.test(remaining) };
 }
 
 /** 读取链接中携带的图片宽度（wiki 竖线语法优先，其次 alt 的 `*宽度` 后缀） */

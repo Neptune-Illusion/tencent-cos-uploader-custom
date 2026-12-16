@@ -195,10 +195,14 @@ describe('B1 complete reference coverage before orphan publication', () => {
 		await env.checker.findOrphans(report, { listObjectsPage: vi.fn(async () => page([{ key: 'assets/pic.png', size: 5 }, { key: 'unused.png', size: 7 }])) });
 		expect(report.orphans).toMatchObject({ state: 'complete', objects: [{ key: 'unused.png', size: 7 }] });
 	});
-	it.each(['![pic][unknown]', `<img src="${origin}/assets/pic.png">`, `![broken](${origin}/assets/pic.png`, link('assets/pic&unknown;png'), link('assets/pic&#x110000;png'), link('assets/pic&#0;png')])('无法证明完整的语法不发布确定清单：%s', async text => {
+	it.each(['![pic][unknown]', `![broken](${origin}/assets/pic.png`, link('assets/pic&unknown;png'), link('assets/pic&#x110000;png'), link('assets/pic&#0;png')])('无法证明完整的语法不发布确定清单：%s', async text => {
 		const env = setup(text), report = await env.checker.scan(), list = vi.fn(async () => page([{ key: 'assets/pic.png', size: 5 }]));
 		expect(report.scanComplete).toBe(false); await env.checker.findOrphans(report, { listObjectsPage: list });
 		expect(list).not.toHaveBeenCalled(); expect(report.orphans.state).toBe('incomplete'); expect(report.orphans.objects).toEqual([]);
+	});
+	it('HTML img 标签不作为图片引用（用户约定），不导致扫描不完整', async () => {
+		const env = setup(`<img src="${origin}/assets/pic.png">`); const report = await env.checker.scan();
+		expect(report.scanComplete).toBe(true); expect(report.referenceCount).toBe(0);
 	});
 	it.each(['assets/pic\\.png', 'assets/pic&#46;png', 'assets/pic&#x2e;png'])('未保存的 %s 引用与滞后元数据组合不发布确定清单', async destination => {
 		const env = setup('old disk'); editableView(env, env.note, link(destination)); env.contents.set(env.note, 'old disk');
