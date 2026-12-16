@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { DedupeIndex, INDEX_TTL_MS, scopeId, type IndexedTransfer } from '../src/dedupe-index';
+import { DedupeIndex, INDEX_TTL_MS, scopeId, type IndexedTransfer, type IndexStorage } from '../src/dedupe-index';
 import { parseObjectsPage, CosClient } from '../src/cos-client';
 import { md5ArrayBuffer } from '../src/hash';
 import { ObjectVerifier } from '../src/object-verifier';
@@ -77,6 +77,17 @@ describe('跨会话候选与分页', () => {
 		f.store.files.set('index', '{"version":2,"scopes":{}}');
 		await new DedupeIndex(f.store.adapter, 'index', f.warn).load();
 		expect(f.warn).toHaveBeenCalledTimes(3);
+	});
+	it('目标索引已存在时先删除再 rename，兼容 Obsidian adapter.rename 不覆盖语义', async () => {
+		const f = await fixture(); await f.find();
+		const files = f.store.files, base = f.store.adapter;
+		const adapter: IndexStorage = { ...base,
+			rename: vi.fn(async (from: string, to: string) => { if (files.has(to)) throw new Error('Destination file already exists!'); files.set(to, files.get(from)!); files.delete(from); }),
+			remove: vi.fn(async (path: string) => { files.delete(path); }),
+		};
+		const index = new DedupeIndex(adapter, 'index', f.warn, () => 1); await index.load(); await index.flush();
+		expect(adapter.remove).toHaveBeenCalledWith('index'); expect(adapter.rename).toHaveBeenLastCalledWith('index.tmp', 'index');
+		expect(f.warn).not.toHaveBeenCalled(); expect(files.has('index.tmp')).toBe(false);
 	});
 	it('不信任缓存中跨 scope 的候选或多余敏感字段', async () => {
 		const f = await fixture();

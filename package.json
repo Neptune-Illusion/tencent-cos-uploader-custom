@@ -1,6 +1,6 @@
 {
   "name": "tencent-cos-uploader",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "description": "Upload images and attachments to Tencent Cloud COS for Obsidian.",
   "main": "main.js",
   "scripts": {

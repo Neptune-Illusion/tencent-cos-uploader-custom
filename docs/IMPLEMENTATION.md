@@ -1,3 +1,9 @@
+# 1.2.3 热修复（2026-12-16）
+
+- 提示“跨会话缓存未保存，当前会话仍可去重”的根因：Obsidian `adapter.rename` 在目标文件已存在时抛 `Destination file already exists!`，去重索引 `cos-index.v1.json` 第二次 flush 起就失败，只留下 `.tmp`。
+- 修复：`DedupeIndex.flush()` 在 rename 失败且目标存在时，如适配器支持 `remove`，先删除旧索引再 rename 替换；写失败仍告警并保留旧索引。
+- 回归：新增目标已存在覆盖场景测试；`pnpm test` 731 项通过；Mac 真实测试库上传后无告警，索引文件正常更新且无 `.tmp` 残留。
+
 # 1.2.2 规则调整（2026-12-16，按用户要求）
 
 - 用户明确要求：不要把 HTML 语法（如 `<img src="...">`、`<font>`）识别为图片引用，只识别真正的图片内链（wiki 嵌入 `![[...]]` 与 Markdown 图片语法）并上传。

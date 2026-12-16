@@ -11,6 +11,8 @@ export interface IndexStorage {
 	read: (path: string) => Promise<string>;
 	write: (path: string, data: string) => Promise<unknown>;
 	rename: (from: string, to: string) => Promise<unknown>;
+	/** Obsidian adapter.rename 在目标已存在时会抛错；提供 remove 时可先删除旧索引再替换。 */
+	remove?: (path: string) => Promise<unknown>;
 }
 export interface DedupeScope { bucket: string; region: string; prefix: string }
 interface Entry extends ListedObject {
@@ -103,7 +105,14 @@ export class DedupeIndex {
 			if (!this.storage) return;
 			try {
 				await this.storage.write(`${this.path}.tmp`, JSON.stringify(this.data));
-				await this.storage.rename(`${this.path}.tmp`, this.path);
+				try { await this.storage.rename(`${this.path}.tmp`, this.path); }
+				catch (renameError) {
+					// Obsidian 的 adapter.rename 不允许覆盖已存在文件（"Destination file already exists!"）。
+					// 索引文件已存在时先删除旧文件再原子替换，避免每次 flush 都失败导致提示“跨会话缓存未保存”。
+					if (!this.storage.remove || !await this.storage.exists(this.path)) throw renameError;
+					await this.storage.remove(this.path);
+					await this.storage.rename(`${this.path}.tmp`, this.path);
+				}
 			} catch { this.warn('跨会话缓存未保存，当前会话仍可去重'); }
 		});
 		return this.writes;
