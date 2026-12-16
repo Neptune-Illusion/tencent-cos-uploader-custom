@@ -80,6 +80,9 @@ const EXPIRATION_OPTIONS: ReadonlyArray<readonly [days: number, label: string]> 
 /** 凭据变更后重建上传器的防抖时间 */
 const REINIT_DEBOUNCE_MS = 2000;
 
+type PillTone = 'ok' | 'warn' | 'muted';
+
+/** 设置页：单页分组布局。所有分组直接展开，避免关键信息藏在标签页或折叠面板后面。 */
 export class TencentCosSettingTab extends PluginSettingTab {
 	private readonly reinitUploader: () => void;
 
@@ -97,100 +100,296 @@ export class TencentCosSettingTab extends PluginSettingTab {
 		);
 	}
 
-
-
 	override display(): void {
 		const { containerEl } = this;
 		containerEl.empty();
+		containerEl.addClass('tencent-cos-settings');
 
-		this.addTextSetting({
+		this.renderHero(containerEl);
+
+		const connection = this.addGroup(containerEl, 'connection', '连接与存储',
+			'主存储桶、访问域名与链接有效期。');
+		this.addTextSetting(connection, {
 			key: 'secretId',
 			name: 'Secret Id',
 			desc: '腾讯云 API 密钥 Secret Id',
 			placeholder: '输入 Secret Id',
 			reinitUploader: true,
 		});
-		this.addTextSetting({
+		this.addTextSetting(connection, {
 			key: 'secretKey',
 			name: 'Secret Key',
-			desc: '未开启加密时 SecretKey 将以明文保存在 data.json；开启加密后输入框不展示会话密钥。',
+			desc: '未开启加密时以明文保存在 data.json；开启加密后输入框不回填会话密钥。',
 			placeholder: '输入 Secret Key',
 			reinitUploader: true,
 		});
-		this.addTextSetting({
+		this.addTextSetting(connection, {
 			key: 'bucket',
 			name: 'Bucket',
-			desc: 'COS 存储桶名称',
+			desc: 'COS 存储桶名称，例如 my-bucket-1250000000。',
 			placeholder: '例如：my-bucket-1250000000',
 			reinitUploader: true,
 		});
-		this.addRegionSetting();
-		this.addTextSetting({
+		this.addRegionSetting(connection);
+		this.addTextSetting(connection, {
 			key: 'customDomain',
 			name: '自定义域名',
-			desc: '可选。生成链接时使用此域名，例如：https://img.example.com。若仅配置 HTTP，可填写 http://img.example.com；必须填写协议且仅含 origin；其它 CDN 需显式授权。',
+			desc: '可选。只填写 origin，必须带协议（例如 https://img.example.com，可用 http://）；其它 CDN 域名需开启“允许自定义 CDN 域名”。',
 			placeholder: '例如：https://img.example.com',
 			normalize: (value) => value.trim(),
 		});
-		this.addTextSetting({
+		this.addToggleSetting(connection, {
+			key: 'allowCustomCdnDomain',
+			name: '允许自定义 CDN 域名',
+			desc: '风险：仅授权你控制且正确回源的完整 origin。私有链接可用性取决于 CDN 签名透传配置；不会向 CDN 发送 Authorization。',
+		});
+		this.addTextSetting(connection, {
 			key: 'prefix',
 			name: '存储路径前缀',
-			desc: '设置文件在 COS 中的存储路径前缀，例如：images',
+			desc: '文件在 COS 中的存储路径前缀，例如 images。',
 			placeholder: '例如：images',
 			normalize: (value) => value.trim().replace(/^\/+|\/+$/g, ''),
 		});
-		this.addExpirationSetting();
-		this.addToggleSetting({
+		this.addExpirationSetting(connection);
+		this.addToggleSetting(connection, {
 			key: 'publicRead',
 			name: '公有读存储桶',
-			desc: '开启后使用干净的无签名URL（需将COS存储桶设置为公有读）。关闭则使用带签名的临时URL（更安全，但URL较长）',
+			desc: '开启后使用无签名的干净 URL（需在 COS 控制台将存储桶设为公有读）；关闭则使用带签名的临时 URL，更安全但更长。',
 			enabledNotice: '已开启公有读模式，请确保COS存储桶已设置为公有读权限',
 		});
-		this.addToggleSetting({
+		this.addPreviewLinkSetting(connection);
+
+		const upload = this.addGroup(containerEl, 'upload', '上传行为',
+			'控制何时自动上传，以及允许上传和校验的文件类型。');
+		this.addToggleSetting(upload, {
+			key: 'manualUploadMode',
+			name: '手动上传模式',
+			desc: '开启后，拖拽和粘贴只由 Obsidian 保存为本地附件；选中一个或多个本地链接后右键“上传附件到 COS”即可按需上传。',
+		});
+		this.addToggleSetting(upload, {
+			key: 'enableFileUpload',
+			name: '启用多格式文件上传',
+			desc: '开启后，拖拽或粘贴非图片文件（如 PDF、MP3 等）时也会自动上传到 COS。',
+			enabledNotice: '已开启多格式文件上传',
+		});
+		this.addTextSetting(upload, {
+			key: 'allowedFileExtensions',
+			name: '允许的文件类型',
+			desc: '非图片文件允许上传的扩展名，用英文逗号分隔。',
+			placeholder: 'pdf,mp3,mp4,wav,doc,docx,zip,mov,webm',
+			normalize: (value) => value,
+			multiline: true,
+		});
+		this.addToggleSetting(upload, {
+			key: 'verifyAfterUpload',
+			name: '上传与下载完整性校验',
+			desc: '默认开启：上传后 HEAD 校验长度与 MD5，必要时完整回读；下载验证通过后才写文件。会增加对象读取请求和内存开销。',
+		});
+
+		const naming = this.addGroup(containerEl, 'naming', '命名与图片处理',
+			'自定义对象命名规则；图片压缩、转 WebP 与水印在最终尺寸上处理。');
+		this.addToggleSetting(naming, {
 			key: 'enableCustomNaming',
 			name: '启用规则图片命名',
-			desc: '开启后按“上传命名模板”生成文件名与子目录；关闭则继续使用原有的时间戳命名。',
+			desc: '按“上传命名模板”生成文件名与子目录；关闭则继续使用时间戳命名。',
 			enabledNotice: '已开启规则图片命名',
 		});
-		this.addTextSetting({
+		this.addTextSetting(naming, {
 			key: 'namingPattern',
 			name: '上传命名模板',
 			desc: '支持子目录和变量：{year}、{month}/{mon}、{day}、{timestamp}、{notename}、{counter}、{random}、{filename}（含扩展名）、{basename}、{ext}、{folder}、{vault}、{hash}、{hash8}。例如：{year}/{mon}/{day}/{filename} 或 {notename}-{counter}{ext}。',
 			placeholder: '{notename}-{timestamp}-{counter}',
 		});
-		this.addToggleSetting({
-			key: 'manualUploadMode',
-			name: '手动上传模式',
-			desc: '开启后，拖拽和粘贴只由 Obsidian 保存为本地附件；选中一个或多个本地链接后右键“上传附件到 COS”即可按需上传。',
+		this.addToggleSetting(naming, {
+			key: 'compressImages',
+			name: '压缩图片',
+			desc: 'JPEG/WebP 使用质量参数；PNG 无有损质量设置。GIF/SVG/TIFF 原样通过。',
 		});
-		this.addToggleSetting({
+		this.addToggleSetting(naming, {
+			key: 'convertToWebp',
+			name: '转换 WebP',
+			desc: '处理后的字节用于命名、去重与主备上传；动画 WebP/AVIF 处理会静态化，关闭图片处理可保留动画。失败回退原图并提示。',
+		});
+		this.addNumberSetting(naming, 'imageQuality', '图片质量', 1, 100, true);
+		this.addNumberSetting(naming, 'maxImageWidth', '最大图片宽度', 0, Number.MAX_SAFE_INTEGER, true);
+		this.addNumberSetting(naming, 'maxImageHeight', '最大图片高度', 0, Number.MAX_SAFE_INTEGER, true);
+		this.addToggleSetting(naming, {
+			key: 'watermarkEnabled',
+			name: '文字水印',
+			desc: '在最终尺寸上绘制；空白文字不启用水印。',
+		});
+		this.addTextSetting(naming, {
+			key: 'watermarkText',
+			name: '水印文字',
+			desc: '四角白字与暗色阴影，字号随图片尺寸调整。',
+			placeholder: '',
+		});
+		this.addNumberSetting(naming, 'watermarkOpacity', '水印透明度', 0, 1, false);
+		new Setting(naming).setName('水印位置').addDropdown((dropdown) => {
+			for (const [value, label] of [['top-left', '左上'], ['top-right', '右上'], ['bottom-left', '左下'], ['bottom-right', '右下']]) dropdown.addOption(value, label);
+			dropdown.setValue(this.plugin.settings.watermarkPosition).onChange(async (value) => {
+				if (!['top-left', 'top-right', 'bottom-left', 'bottom-right'].includes(value)) return;
+				this.plugin.settings.watermarkPosition = value as TencentCosSettings['watermarkPosition']; await this.plugin.saveSettings();
+			});
+		});
+
+		const cleanup = this.addGroup(containerEl, 'cleanup', '本地文件清理',
+			'仅清理已校验、已改链且全库无剩余引用的源文件；Markdown 永不删除。');
+		this.addToggleSetting(cleanup, {
 			key: 'deleteLocalAfterUpload',
 			name: '上传后删除本地附件',
-			desc: '开启后，本地图片或附件成功上传至 COS 并在笔记中替换为远程链接后，按下方删除方式清理本地源文件；未校验、未落盘或仍被引用时保留。',
+			desc: '本地图片或附件成功上传至 COS 并在笔记中替换为远程链接后，按下方删除方式清理；未校验、未落盘或仍被引用时保留。',
 			enabledNotice: '已开启：上传成功后将安全删除本地附件',
 		});
-		this.addToggleSetting({
-			key: 'enableFileUpload',
-			name: '启用多格式文件上传',
-			desc: '开启后，拖拽或粘贴非图片文件（如 PDF、MP3 等）时也会自动上传到 COS',
-			enabledNotice: '已开启多格式文件上传',
-		});
-		this.addTextSetting({
-			key: 'allowedFileExtensions',
-			name: '允许的文件类型',
-			desc: '非图片文件允许上传的扩展名，用英文逗号分隔',
-			placeholder: 'pdf,mp3,mp4,wav,doc,docx,zip,mov,webm',
-			normalize: (value) => value,
+		new Setting(cleanup).setName('本地删除方式').setDesc('总开关由“上传后删除本地附件”控制。')
+			.addDropdown(dropdown => dropdown.addOption('trash', '移入回收站').addOption('permanent', '永久删除（不可恢复）').setValue(this.plugin.settings.deleteMode).onChange(async value => {
+				if (value !== 'trash' && value !== 'permanent') return;
+				if (value === 'permanent' && this.plugin.settings.deleteMode !== value && !await confirmOperation(this.app, '永久删除本地附件', '永久删除不可恢复。执行前仍会检查校验结果、笔记落盘、源字节与全库引用。确认切换？')) { dropdown.setValue(this.plugin.settings.deleteMode); return; }
+				this.plugin.settings.deleteMode = value; await this.plugin.saveSettings();
+			}));
+
+		const batch = this.addGroup(containerEl, 'batch', '批量与排除规则',
+			'批量任务的并发数，以及不参与上传的文件夹和标签。');
+		this.addNumberSetting(batch, 'batchConcurrency', '批量并发数', 1, 8, true);
+		this.addTextSetting(batch, {
+			key: 'excludedFolders',
+			name: '排除文件夹',
+			desc: '每行一条；支持 * 与整段 **；Archive 不匹配 Archives。仅影响上传。',
+			placeholder: 'Archive\n**/draft',
 			multiline: true,
+			normalize: value => value,
 		});
-		this.addToggleSetting({ key: 'verifyAfterUpload', name: '上传与下载完整性校验', desc: '默认开启：上传后 HEAD 校验长度与 MD5，必要时完整回读；下载验证通过后才写文件。增加对象读取请求和内存开销。' });
-		this.addBatchAndCleanupSettings();
-		this.addTransferSettings();
-		this.addDomainAndSecuritySettings();
-		this.addTestConnectionSetting();
+		this.addTextSetting(batch, {
+			key: 'excludedTags',
+			name: '排除标签',
+			desc: '逗号或换行分隔，忽略大小写；project 匹配 project/foo。仅影响上传。',
+			placeholder: '#private, draft',
+			multiline: true,
+			normalize: value => value,
+		});
+
+		const dedupe = this.addGroup(containerEl, 'dedupe', '内容去重',
+			'基于 MD5 的去重索引；命中后仍会在线校验对象。');
+		this.addToggleSetting(dedupe, {
+			key: 'dedupeByHash',
+			name: '按 MD5 去重',
+			desc: '默认开启：索引有效期 24 小时，命中始终在线校验。缺少 ListBucket 时仅覆盖已知索引；跨设备新增对象可能延迟发现。',
+		});
+		new Setting(dedupe).setName('重建去重索引').setDesc('分页扫描当前主备桶的前缀，不上传或删除对象。').addButton((button) => button.setButtonText('重建索引').onClick(async () => {
+			button.setDisabled(true);
+			try { await this.plugin.rebuildDedupeIndex(); new Notice('去重索引扫描结束；权限不足或不完整时请参见提示'); }
+			catch (error) { new Notice(error instanceof Error ? error.message : '索引重建失败'); }
+			finally { button.setDisabled(false); }
+		}));
+
+		const backup = this.addGroup(containerEl, 'backup', '备份桶',
+			'主桶成功后上传相同字节并检查补传；笔记始终引用主桶。');
+		this.addToggleSetting(backup, {
+			key: 'enableBackupBucket',
+			name: '启用备份桶',
+			desc: '主桶去重命中也检查并补传备份。',
+		});
+		for (const [key, name] of [['backupBucket', '备份 Bucket'], ['backupRegion', '备份 Region'], ['backupPrefix', '备份路径前缀'], ['backupCustomDomain', '备份自定义域名'], ['backupSecretId', '备份 Secret Id'], ['backupSecretKey', '备份 Secret Key']] as const) {
+			if (this.plugin.settings.encryptSecretKey && key.startsWith('backupSecret')) continue;
+			this.addTextSetting(backup, { key, name, desc: key === 'backupSecretKey' || key === 'backupSecretId' ? '两项均空时复用主桶凭据；独立账号必须成对填写。加密时使用下方保存密文入口。' : '备份使用独立目标与去重索引；路径不包含主桶前缀。', placeholder: '' });
+		}
+		if (this.plugin.settings.encryptSecretKey) {
+			let pendingId = this.plugin.settings.backupSecretId, pendingKey = '';
+			new Setting(backup).setName('备份 Secret Id').setDesc('与新备份密钥一起提交；两项留空恢复复用主账号。')
+				.addText(text => text.setValue(pendingId).onChange(value => { pendingId = value; }));
+			new Setting(backup).setName('备份 Secret Key').setDesc('验证主密码、加密及保存成功后统一切换备份账号。')
+				.addText(text => { text.inputEl.type = 'password'; text.onChange(value => { pendingKey = value; }); })
+				.addButton(button => button.setButtonText('保存备份账号').onClick(async () => {
+					button.setDisabled(true);
+					try { await this.plugin.updateBackupCredentials(pendingId, pendingKey); pendingKey = ''; this.display(); }
+					catch (error) { new Notice(error instanceof Error ? error.message : '备份账号保存失败'); }
+					finally { button.setDisabled(false); }
+				}));
+		}
+		new Setting(backup).setName('备份失败策略').setDesc('warn：改为主桶链接并提示；abort：保留原文和本地文件。warn 后需按失败 key 单独补备份，重跑批量不会修复已有远程链接。').addDropdown((dropdown) => dropdown
+			.addOption('warn', '警告并继续').addOption('abort', '中止该资源').setValue(this.plugin.settings.backupFailurePolicy)
+			.onChange(async (value) => { if (value !== 'warn' && value !== 'abort') return; this.plugin.settings.backupFailurePolicy = value; await this.plugin.saveSettings(); }));
+
+		const security = this.addGroup(containerEl, 'security', '密钥安全',
+			'主密码只用于本机加密保存 SecretKey；锁定状态下不会读取或保存明文密钥。');
+		const encrypted = this.plugin.settings.encryptSecretKey;
+		new Setting(security).setName('密钥加密存储').setDesc(encrypted ? '已开启。主密码仅用于本会话，锁定后需重新输入。' : '未开启：data.json 中的主桶及备份 SecretKey 为明文。')
+			.addButton((button) => button.setButtonText(encrypted ? '修改主密码' : '设置主密码').onClick(async () => {
+				try { await this.plugin.manageMasterPassword(encrypted ? 'change' : 'set'); this.display(); }
+				catch (error) { new Notice(error instanceof Error ? error.message : '密码操作失败'); }
+			}));
+		if (encrypted) {
+			new Setting(security).setName('会话密钥').setDesc('解锁后本次会话可直接使用主桶和独立备份账号；锁定后需重新输入主密码。').addButton((button) => button.setButtonText('解锁').onClick(async () => {
+				button.setDisabled(true);
+				try { await this.plugin.ensureUploader('手动解锁主桶和独立备份账号'); new Notice('COS 密钥已解锁'); }
+				catch (error) { new Notice(error instanceof Error ? error.message : '解锁失败'); }
+				finally { button.setDisabled(false); }
+			})).addButton((button) => button.setButtonText('锁定').onClick(() => this.plugin.lockCredentials()));
+			new Setting(security).setName('清除主密码').setDesc('验证当前主密码后，将主桶和备份密钥写回明文。')
+				.addButton((button) => button.setButtonText('清除加密').onClick(async () => {
+					try { await this.plugin.manageMasterPassword('clear'); this.display(); }
+					catch (error) { new Notice(error instanceof Error ? error.message : '清除失败'); }
+				}));
+			let pending = '';
+			new Setting(security).setName('更新主桶 SecretKey')
+				.setDesc('输入新密钥后点击保存；需要再次验证当前主密码，不显示已有密钥。')
+				.addText((text) => { text.inputEl.type = 'password'; text.onChange((value) => { pending = value; }); })
+				.addButton((button) => button.setButtonText('保存密文').onClick(async () => {
+					button.setDisabled(true);
+					try { await this.plugin.updateSecret('primary', pending); pending = ''; this.display(); }
+					catch (error) { new Notice(error instanceof Error ? error.message : '保存失败'); }
+					finally { button.setDisabled(false); }
+				}));
+		}
+
+		const check = this.addGroup(containerEl, 'check', '连接测试',
+			'验证当前配置与权限（只读，不上传文件）。');
+		this.addTestConnectionSetting(check);
 	}
 
-	private addTextSetting(options: TextSettingOptions): void {
+	/** 顶部状态概览：不进入子页即可看到配置、上传模式、密钥与备份桶状态。 */
+	private renderHero(root: HTMLElement): void {
+		const s = this.plugin.settings;
+		const configured = Boolean(s.secretId && (s.encryptSecretKey ? s.secretKeyEncrypted : s.secretKey) && s.bucket && s.region);
+		const vaultState = this.plugin.credentialVault?.state;
+		const keyText = !s.encryptSecretKey
+			? '密钥：明文保存'
+			: vaultState === 'unlocked' ? '密钥：已解锁' : '密钥：已锁定';
+		const keyTone: PillTone = !s.encryptSecretKey ? 'warn' : vaultState === 'unlocked' ? 'ok' : 'muted';
+
+		const hero = root.createDiv('cos-hero');
+		const head = hero.createDiv('cos-hero-head');
+		head.createDiv({ cls: 'cos-hero-title', text: 'Tencent COS Uploader', attr: { role: 'heading', 'aria-level': '2' } });
+		head.createEl('p', { cls: 'cos-hero-subtitle', text: '上传图片与附件到腾讯云 COS，并在笔记中替换为远程链接。' });
+		const pills = hero.createDiv('cos-pills');
+		this.addPill(pills, configured ? '配置已就绪' : '待配置', configured ? 'ok' : 'warn');
+		this.addPill(pills, s.manualUploadMode ? '上传模式：手动' : '上传模式：自动', 'muted');
+		this.addPill(pills, keyText, keyTone);
+		this.addPill(pills, s.enableBackupBucket ? '备份桶：已启用' : '备份桶：未启用', 'muted');
+	}
+
+	private addPill(parent: HTMLElement, text: string, tone: PillTone): void {
+		parent.createEl('span', { cls: `cos-pill is-${tone}`, text });
+	}
+
+	private addGroup(root: HTMLElement, id: string, title: string, desc: string): HTMLElement {
+		const section = root.createEl('section', { cls: 'cos-group' });
+		section.setAttribute('aria-labelledby', `cos-group-${id}`);
+		const head = section.createDiv('cos-group-head');
+		head.createDiv({ cls: 'cos-group-title', text: title, attr: { id: `cos-group-${id}`, role: 'heading', 'aria-level': '3' } });
+		head.createEl('p', { cls: 'cos-group-desc', text: desc });
+		return section.createDiv('cos-group-body');
+	}
+
+	private addPreviewLinkSetting(container: HTMLElement): void {
+		new Setting(container).setName('测试链接').setDesc('仅预览示例链接结构，不发起上传或连接请求。')
+			.addButton((button) => button.setButtonText('预览测试链接').onClick(() => {
+				try { new Notice(buildPublicUrl(this.plugin.settings, '示例/hash8-test.png', (message) => new Notice(message))); }
+				catch { new Notice('请先配置合法的 Bucket 和 Region'); }
+			}));
+	}
+
+	private addTextSetting(container: HTMLElement, options: TextSettingOptions): void {
 		const {
 			key,
 			name,
@@ -216,7 +415,7 @@ export class TencentCosSettingTab extends PluginSettingTab {
 			} catch { new Notice('设置保存失败，已保留上一个有效配置'); }
 		};
 
-		const setting = new Setting(this.containerEl)
+		const setting = new Setting(container)
 			.setName(name)
 			.setDesc(desc);
 		if (multiline) {
@@ -235,57 +434,8 @@ export class TencentCosSettingTab extends PluginSettingTab {
 		}
 	}
 
-	private addTransferSettings(): void {
-		new Setting(this.containerEl).setName('内容去重').setHeading();
-		this.addToggleSetting({ key: 'dedupeByHash', name: '按 MD5 去重', desc: '默认开启：索引有效期 24 小时，命中始终在线校验。缺少 ListBucket 时仅覆盖已知索引；跨设备新增对象可能延迟发现。' });
-		new Setting(this.containerEl).setName('重建去重索引').setDesc('分页扫描当前主备桶的前缀，不上传或删除对象。').addButton((button) => button.setButtonText('重建索引').onClick(async () => {
-			button.setDisabled(true);
-			try { await this.plugin.rebuildDedupeIndex(); new Notice('去重索引扫描结束；权限不足或不完整时请参见提示'); }
-			catch (error) { new Notice(error instanceof Error ? error.message : '索引重建失败'); }
-			finally { button.setDisabled(false); }
-		}));
-		new Setting(this.containerEl).setName('备份桶').setHeading();
-		this.addToggleSetting({ key: 'enableBackupBucket', name: '启用备份桶', desc: '主桶成功后上传相同字节；主桶去重命中也检查并补传备份。笔记始终引用主桶。' });
-		for (const [key, name] of [['backupBucket', '备份 Bucket'], ['backupRegion', '备份 Region'], ['backupPrefix', '备份路径前缀'], ['backupCustomDomain', '备份自定义域名'], ['backupSecretId', '备份 Secret Id'], ['backupSecretKey', '备份 Secret Key']] as const) {
-			if (this.plugin.settings.encryptSecretKey && key.startsWith('backupSecret')) continue;
-			this.addTextSetting({ key, name, desc: key === 'backupSecretKey' || key === 'backupSecretId' ? '两项均空时复用主桶凭据；独立账号必须成对填写。加密时使用下方保存密文入口。' : '备份使用独立目标与去重索引；路径不包含主桶前缀。', placeholder: '' });
-		}
-		if (this.plugin.settings.encryptSecretKey) {
-			let pendingId = this.plugin.settings.backupSecretId, pendingKey = '';
-			new Setting(this.containerEl).setName('备份 Secret Id').setDesc('与新备份密钥一起提交；两项留空恢复复用主账号。')
-				.addText(text => text.setValue(pendingId).onChange(value => { pendingId = value; }));
-			new Setting(this.containerEl).setName('备份 Secret Key').setDesc('验证主密码、加密及保存成功后统一切换备份账号。')
-				.addText(text => { text.inputEl.type = 'password'; text.onChange(value => { pendingKey = value; }); })
-				.addButton(button => button.setButtonText('保存备份账号').onClick(async () => {
-					button.setDisabled(true);
-					try { await this.plugin.updateBackupCredentials(pendingId, pendingKey); pendingKey = ''; this.display(); }
-					catch (error) { new Notice(error instanceof Error ? error.message : '备份账号保存失败'); }
-					finally { button.setDisabled(false); }
-				}));
-		}
-
-		new Setting(this.containerEl).setName('备份失败策略').setDesc('warn：改为主桶链接并提示；abort：保留原文和本地文件。warn 后需按失败 key 单独补备份，重跑批量不会修复已有远程链接。').addDropdown((dropdown) => dropdown
-			.addOption('warn', '警告并继续').addOption('abort', '中止该资源').setValue(this.plugin.settings.backupFailurePolicy)
-			.onChange(async (value) => { if (value !== 'warn' && value !== 'abort') return; this.plugin.settings.backupFailurePolicy = value; await this.plugin.saveSettings(); }));
-		new Setting(this.containerEl).setName('图片处理').setHeading();
-		this.addToggleSetting({ key: 'compressImages', name: '压缩图片', desc: 'JPEG/WebP 使用质量参数；PNG 无有损质量设置。GIF/SVG/TIFF 原样通过。' });
-		this.addToggleSetting({ key: 'convertToWebp', name: '转换 WebP', desc: '处理后的字节用于命名、去重与主备上传；动画 WebP/AVIF 处理会静态化，关闭图片处理可保留动画。失败回退原图并提示。' });
-		this.addNumberSetting('imageQuality', '图片质量', 1, 100, true);
-		this.addNumberSetting('maxImageWidth', '最大图片宽度', 0, Number.MAX_SAFE_INTEGER, true);
-		this.addNumberSetting('maxImageHeight', '最大图片高度', 0, Number.MAX_SAFE_INTEGER, true);
-		this.addToggleSetting({ key: 'watermarkEnabled', name: '文字水印', desc: '在最终尺寸上绘制；空白文字不启用水印。' });
-		this.addTextSetting({ key: 'watermarkText', name: '水印文字', desc: '四角白字与暗色阴影，字号随图片尺寸调整。', placeholder: '' });
-		this.addNumberSetting('watermarkOpacity', '水印透明度', 0, 1, false);
-		new Setting(this.containerEl).setName('水印位置').addDropdown((dropdown) => {
-			for (const [value, label] of [['top-left', '左上'], ['top-right', '右上'], ['bottom-left', '左下'], ['bottom-right', '右下']]) dropdown.addOption(value, label);
-			dropdown.setValue(this.plugin.settings.watermarkPosition).onChange(async (value) => {
-				if (!['top-left', 'top-right', 'bottom-left', 'bottom-right'].includes(value)) return;
-				this.plugin.settings.watermarkPosition = value as TencentCosSettings['watermarkPosition']; await this.plugin.saveSettings();
-			});
-		});
-	}
-	private addNumberSetting(key: 'batchConcurrency' | 'imageQuality' | 'maxImageWidth' | 'maxImageHeight' | 'watermarkOpacity', name: string, min: number, max: number, integer: boolean): void {
-		new Setting(this.containerEl).setName(name).setDesc(key.startsWith('maxImage') ? '像素，0 表示不限；始终等比缩小，不放大。' : `范围 ${min}–${max}`)
+	private addNumberSetting(container: HTMLElement, key: 'batchConcurrency' | 'imageQuality' | 'maxImageWidth' | 'maxImageHeight' | 'watermarkOpacity', name: string, min: number, max: number, integer: boolean): void {
+		new Setting(container).setName(name).setDesc(key.startsWith('maxImage') ? '像素，0 表示不限；始终等比缩小，不放大。' : `范围 ${min}–${max}`)
 			.addText((text) => text.setValue(String(this.plugin.settings[key])).onChange(async (raw) => {
 				const value = Number(raw);
 				if (!raw.trim() || !Number.isFinite(value) || value < min || value > max || (integer && !Number.isSafeInteger(value))) { new Notice(`${name}请输入${min}–${max}范围内的${integer ? '整数' : '数值'}`); return; }
@@ -293,63 +443,9 @@ export class TencentCosSettingTab extends PluginSettingTab {
 			}));
 	}
 
-	private addBatchAndCleanupSettings(): void {
-		new Setting(this.containerEl).setName('批量与排除规则').setHeading();
-		this.addNumberSetting('batchConcurrency', '批量并发数', 1, 8, true);
-		this.addTextSetting({ key: 'excludedFolders', name: '排除文件夹', desc: '每行一条；支持 * 与整段 **；Archive 不匹配 Archives。仅影响上传。', placeholder: 'Archive\n**/draft', multiline: true, normalize: value => value });
-		this.addTextSetting({ key: 'excludedTags', name: '排除标签', desc: '逗号或换行分隔，忽略大小写；project 匹配 project/foo。仅影响上传。', placeholder: '#private, draft', multiline: true, normalize: value => value });
-		new Setting(this.containerEl).setName('本地删除方式').setDesc('总开关由“上传后删除本地附件”控制。仅删除已校验、已落盘改链且全库无剩余引用的原文件；Markdown 永不删除。')
-			.addDropdown(dropdown => dropdown.addOption('trash', '移入回收站').addOption('permanent', '永久删除（不可恢复）').setValue(this.plugin.settings.deleteMode).onChange(async value => {
-				if (value !== 'trash' && value !== 'permanent') return;
-				if (value === 'permanent' && this.plugin.settings.deleteMode !== value && !await confirmOperation(this.app, '永久删除本地附件', '永久删除不可恢复。执行前仍会检查校验结果、笔记落盘、源字节与全库引用。确认切换？')) { dropdown.setValue(this.plugin.settings.deleteMode); return; }
-				this.plugin.settings.deleteMode = value; await this.plugin.saveSettings();
-			}));
-	}
-
-	private addDomainAndSecuritySettings(): void {
-		this.addToggleSetting({
-			key: 'allowCustomCdnDomain', name: '允许自定义 CDN 域名',
-			desc: '风险：仅授权你控制且正确回源的完整 origin。私有链接可用性取决于 CDN 签名透传配置；不会向 CDN 发送 Authorization。'
-		});
-		new Setting(this.containerEl).setName('测试链接').setDesc('仅预览示例链接结构，不发起上传或连接请求。')
-			.addButton((button) => button.setButtonText('预览测试链接').onClick(() => {
-				try { new Notice(buildPublicUrl(this.plugin.settings, '示例/hash8-test.png', (message) => new Notice(message))); }
-				catch { new Notice('请先配置合法的 Bucket 和 Region'); }
-			}));
-		const encrypted = this.plugin.settings.encryptSecretKey;
-		new Setting(this.containerEl).setName('密钥加密存储').setDesc(encrypted ? '已开启。主密码仅用于本会话，锁定后需重新输入。' : '未开启：data.json 中的主桶及备份 SecretKey 为明文。')
-			.addButton((button) => button.setButtonText(encrypted ? '修改主密码' : '设置主密码').onClick(async () => {
-				try { await this.plugin.manageMasterPassword(encrypted ? 'change' : 'set'); this.display(); }
-				catch (error) { new Notice(error instanceof Error ? error.message : '密码操作失败'); }
-			}));
-		if (encrypted) {
-			new Setting(this.containerEl).setName('会话密钥').addButton((button) => button.setButtonText('解锁').onClick(async () => {
-				button.setDisabled(true);
-				try { await this.plugin.ensureUploader('手动解锁主桶和独立备份账号'); new Notice('COS 密钥已解锁'); }
-				catch (error) { new Notice(error instanceof Error ? error.message : '解锁失败'); }
-				finally { button.setDisabled(false); }
-			})).addButton((button) => button.setButtonText('锁定').onClick(() => this.plugin.lockCredentials()));
-			new Setting(this.containerEl).setName('清除主密码').setDesc('验证当前主密码后，将主桶和备份密钥写回明文。')
-				.addButton((button) => button.setButtonText('清除加密').onClick(async () => {
-					try { await this.plugin.manageMasterPassword('clear'); this.display(); }
-					catch (error) { new Notice(error instanceof Error ? error.message : '清除失败'); }
-				}));
-			let pending = '';
-			new Setting(this.containerEl).setName('更新主桶 SecretKey')
-				.setDesc('输入新密钥后点击保存；需要再次验证当前主密码，不显示已有密钥。')
-				.addText((text) => { text.inputEl.type = 'password'; text.onChange((value) => { pending = value; }); })
-				.addButton((button) => button.setButtonText('保存密文').onClick(async () => {
-					button.setDisabled(true);
-					try { await this.plugin.updateSecret('primary', pending); pending = ''; this.display(); }
-					catch (error) { new Notice(error instanceof Error ? error.message : '保存失败'); }
-					finally { button.setDisabled(false); }
-				}));
-		}
-	}
-
-	private addToggleSetting(options: ToggleSettingOptions): void {
+	private addToggleSetting(container: HTMLElement, options: ToggleSettingOptions): void {
 		const { key, name, desc, enabledNotice } = options;
-		new Setting(this.containerEl)
+		new Setting(container)
 			.setName(name)
 			.setDesc(desc)
 			.addToggle((toggle) =>
@@ -363,8 +459,8 @@ export class TencentCosSettingTab extends PluginSettingTab {
 			);
 	}
 
-	private addRegionSetting(): void {
-		new Setting(this.containerEl)
+	private addRegionSetting(container: HTMLElement): void {
+		new Setting(container)
 			.setName('Region')
 			.setDesc('存储桶所在地域')
 			.addDropdown((dropdown) => {
@@ -380,8 +476,8 @@ export class TencentCosSettingTab extends PluginSettingTab {
 			});
 	}
 
-	private addExpirationSetting(): void {
-		new Setting(this.containerEl)
+	private addExpirationSetting(container: HTMLElement): void {
+		new Setting(container)
 			.setName('图片有效期')
 			.setDesc('设置图片链接的有效期')
 			.addDropdown((dropdown) => {
@@ -404,11 +500,18 @@ export class TencentCosSettingTab extends PluginSettingTab {
 
 	private isTesting = false;
 
-	private async testConnection(button?: { setDisabled: (d: boolean) => unknown; setButtonText: (t: string) => unknown }): Promise<void> {
+	private async testConnection(button?: { setDisabled: (d: boolean) => unknown; setButtonText: (t: string) => unknown }, statusEl?: HTMLElement): Promise<void> {
 		if (this.isTesting) return;
 		this.isTesting = true;
 		button?.setDisabled(true);
 		button?.setButtonText('测试中...');
+		const setStatus = (text: string, state: 'idle' | 'ok' | 'error' = 'idle'): void => {
+			if (!statusEl) return;
+			statusEl.textContent = text;
+			statusEl.classList?.remove?.('is-ok', 'is-error');
+			if (state !== 'idle') statusEl.classList?.add?.(state === 'ok' ? 'is-ok' : 'is-error');
+		};
+		setStatus('正在检查…');
 
 		try {
 			if (this.plugin.settings.encryptSecretKey) {
@@ -421,6 +524,7 @@ export class TencentCosSettingTab extends PluginSettingTab {
 			}
 			if (!uploader) {
 				new Notice('请先配置COS设置');
+				setStatus('尚未配置：请先填写 Secret Id、Secret Key、Bucket 和 Region。', 'error');
 				return;
 			}
 			if (typeof uploader.testCapabilities === 'function') {
@@ -429,15 +533,24 @@ export class TencentCosSettingTab extends PluginSettingTab {
 					? 'ListObjects 权限正常；上传与对象读取能力尚未验证'
 					: capabilities.list === 'denied' ? '缺少 ListBucket/ListObjects 权限；上传未被禁用，对象读写能力尚未验证'
 						: '暂时无法确认列举权限；对象读写能力尚未验证');
+				setStatus(capabilities.list === 'ok'
+					? 'ListObjects 权限正常；上传与对象读取能力尚未验证。'
+					: capabilities.list === 'denied'
+						? '缺少 ListBucket/ListObjects 权限；上传未被禁用，对象读写能力尚未验证。'
+						: '暂时无法确认列举权限；对象读写能力尚未验证。',
+				capabilities.list === 'ok' ? 'ok' : 'error');
 				return;
 			}
+			const ok = await uploader.testConnection();
 			new Notice(
-				(await uploader.testConnection())
+				ok
 					? 'COS连接测试成功！'
 					: 'COS连接测试失败，请检查控制台日志',
 			);
+			setStatus(ok ? 'COS 连接测试成功，配置可用。' : 'COS 连接测试失败，请检查控制台日志与密钥权限。', ok ? 'ok' : 'error');
 		} catch (error) {
 			new Notice(error instanceof Error ? error.message : '权限检查失败');
+			setStatus(error instanceof Error ? error.message : '权限检查失败', 'error');
 		} finally {
 			this.isTesting = false;
 			button?.setDisabled(false);
@@ -445,14 +558,15 @@ export class TencentCosSettingTab extends PluginSettingTab {
 		}
 	}
 
-	private addTestConnectionSetting(): void {
-		new Setting(this.containerEl)
+	private addTestConnectionSetting(container: HTMLElement): void {
+		new Setting(container)
 			.setName('权限与连接检查')
 			.setDesc('只读检查 ListObjects 权限，不验证上传权限；缺少 ListBucket 不会禁用上传。')
 			.addButton((button) => {
 				button.setButtonText('测试连接').onClick(() => {
-					void this.testConnection(button);
+					void this.testConnection(button, statusEl);
 				});
 			});
+		const statusEl = container.createDiv({ cls: 'cos-inline-status', text: '尚未测试。' });
 	}
 }

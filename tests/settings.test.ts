@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { Notice, Setting } from './mocks/obsidian';
+import { Notice, Setting, type FakeElement } from './mocks/obsidian';
 import { TencentCosSettingTab } from '../src/settings';
 import { DEFAULT_SETTINGS, type TencentCosSettings } from '../src/types';
 import type TencentCosPlugin from '../src/main';
@@ -47,8 +47,8 @@ beforeEach(() => {
 });
 
 describe('display', () => {
-	it('按顺序渲染全部设置项', () => {
-		render();
+	it('按分组顺序渲染全部设置项（单页全展开，无折叠/隐藏）', () => {
+		const { tab } = render();
 
 		expect(Setting.instances.map((s) => s.name)).toEqual([
 			'Secret Id',
@@ -56,19 +56,61 @@ describe('display', () => {
 			'Bucket',
 			'Region',
 			'自定义域名',
+			'允许自定义 CDN 域名',
 			'存储路径前缀',
 			'图片有效期',
 			'公有读存储桶',
-			'启用规则图片命名',
-			'上传命名模板',
+			'测试链接',
 			'手动上传模式',
-			'上传后删除本地附件',
 			'启用多格式文件上传',
 			'允许的文件类型',
 			'上传与下载完整性校验',
-			'批量与排除规则', '批量并发数', '排除文件夹', '排除标签', '本地删除方式', '内容去重', '按 MD5 去重', '重建去重索引', '备份桶', '启用备份桶', '备份 Bucket', '备份 Region', '备份路径前缀', '备份自定义域名', '备份 Secret Id', '备份 Secret Key', '备份失败策略', '图片处理', '压缩图片', '转换 WebP', '图片质量', '最大图片宽度', '最大图片高度', '文字水印', '水印文字', '水印透明度', '水印位置', '允许自定义 CDN 域名', '测试链接', '密钥加密存储',
+			'启用规则图片命名',
+			'上传命名模板',
+			'压缩图片',
+			'转换 WebP',
+			'图片质量',
+			'最大图片宽度',
+			'最大图片高度',
+			'文字水印',
+			'水印文字',
+			'水印透明度',
+			'水印位置',
+			'上传后删除本地附件',
+			'本地删除方式',
+			'批量并发数',
+			'排除文件夹',
+			'排除标签',
+			'按 MD5 去重',
+			'重建去重索引',
+			'启用备份桶',
+			'备份 Bucket',
+			'备份 Region',
+			'备份路径前缀',
+			'备份自定义域名',
+			'备份 Secret Id',
+			'备份 Secret Key',
+			'备份失败策略',
+			'密钥加密存储',
 			'权限与连接检查',
 		]);
+		// 分组标题直接在页面内展示，全部控件和状态同页可见
+		const root = tab.containerEl as unknown as FakeElement;
+		expect(root.hasClass('tencent-cos-settings')).toBe(true);
+		const titles = root.findAll((el) => el.hasClass('cos-group-title')).map((el) => el.textContent);
+		expect(titles).toEqual(['连接与存储', '上传行为', '命名与图片处理', '本地文件清理', '批量与排除规则', '内容去重', '备份桶', '密钥安全', '连接测试']);
+		expect(root.findAll((el) => el.hasClass('cos-group')).length).toBe(9);
+		expect(root.findAll((el) => el.hasClass('cos-pill')).map((el) => el.textContent)).toEqual(['待配置', '上传模式：自动', '密钥：明文保存', '备份桶：未启用']);
+	});
+
+	it('顶部状态概览反映加密与备份桶状态', () => {
+		const { tab } = render({
+			bucket: 'b-125', region: 'ap-beijing', secretId: 'id', secretKey: '',
+			encryptSecretKey: true, secretKeyEncrypted: { ciphertext: 'c', iv: 'i', salt: 's', iterations: 210000 },
+			enableBackupBucket: true, manualUploadMode: true,
+		});
+		const root = tab.containerEl as unknown as FakeElement;
+		expect(root.findAll((el) => el.hasClass('cos-pill')).map((el) => el.textContent)).toEqual(['配置已就绪', '上传模式：手动', '密钥：已锁定', '备份桶：已启用']);
 	});
 
 	it('用当前设置初始化各控件的值', () => {
@@ -283,6 +325,18 @@ describe('测试连接按钮', () => {
 		await clickTest();
 
 		expect(Notice.messages).toEqual([message]);
+	});
+
+	it('测试结果同步显示在页面内状态行', async () => {
+		const { plugin, tab } = render();
+		plugin.uploader = { testConnection: vi.fn(() => Promise.resolve(false)) };
+
+		await clickTest();
+
+		const root = tab.containerEl as unknown as FakeElement;
+		const status = root.findAll((el) => el.hasClass('cos-inline-status'))[0];
+		expect(status?.textContent).toContain('COS 连接测试失败');
+		expect(status?.hasClass('is-error')).toBe(true);
 	});
 
 	it('点击测试时设置防抖与按钮禁用状态，防止频繁连点', async () => {

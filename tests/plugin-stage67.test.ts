@@ -77,7 +77,12 @@ describe('batch command preview flow', () => {
 	it.each(['preview', 'cancel'] as const)('%s 零上传/写入/删除，保留两个旧命令 id', async choice => {
 		const env = createEnv({ ...CONFIGURED, deleteLocalAfterUpload: true }); await env.plugin.onload(); const uploader = env.useFakeUploader(), note = makeFile('n.md'), pic = makeFile('a.png');
 		env.contents.set(note, '![[a.png]]'); env.app.vault.getFiles.mockReturnValue([note, pic]); vi.mocked(previewBatch).mockResolvedValueOnce(choice);
+		vi.mocked(showBatchReport).mockClear();
 		await command(env); expect(uploader.uploadFile).not.toHaveBeenCalled(); expect(env.app.vault.process).not.toHaveBeenCalled(); expect(env.app.vault.createBinary).not.toHaveBeenCalled(); expect(env.app.fileManager.trashFile).not.toHaveBeenCalled();
+		// 仅预演只弹 Notice，不再叠加一个内容相同的报告弹窗；取消则静默结束
+		if (choice === 'preview') expect(Notice.messages).toEqual(['批量预演完成：未执行任何操作']);
+		else expect(Notice.messages).toEqual([]);
+		expect(showBatchReport).not.toHaveBeenCalled();
 		expect(env.pluginMocks.addCommand.mock.calls.map(([item]) => item.id)).toEqual(['sync-all-vault-attachments-to-cos', 'download-all-cos-attachments-to-vault', 'check-cos-links', 'upload-current-note-images-to-cos']);
 	});
 	it('预演和执行使用同一设置快照，弹窗期间设置改变不偷偷开启删除', async () => {
@@ -89,7 +94,9 @@ describe('batch command preview flow', () => {
 		const env = createEnv(CONFIGURED); await env.plugin.onload(); env.useFakeUploader(); const entered = deferred(), release = deferred();
 		vi.mocked(previewBatch).mockImplementationOnce(async () => { entered.resolve(); await release.promise; return 'cancel'; });
 		const first = command(env); await entered.promise; await command(env); expect(Notice.messages).toContain('已有批量任务正在运行，请在进度窗口查看或取消'); release.resolve(); await first; await command(env);
-		expect(showBatchReport).toHaveBeenCalled();
+		// 全部成功的批量任务只弹 Notice 汇总，不再额外弹出报告窗口
+		expect(Notice.messages.some(message => message.startsWith('批量附件同步完成'))).toBe(true);
+		expect(showBatchReport).not.toHaveBeenCalled();
 	});
 });
 describe('download staging and conflicts', () => {

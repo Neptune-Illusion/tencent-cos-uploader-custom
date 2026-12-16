@@ -367,7 +367,7 @@ export default class TencentCosPlugin extends Plugin {
 		} catch (error) { new Notice(`当前笔记图片上传失败：${getErrorMessage(error)}`); }
 	}
 	private async checkCosLinks(): Promise<void> {
-		if (this.activeLinkCheck) { this.linkProgress?.open(); new Notice('已有 COS 链接体检正在运行'); return; }
+		if (this.activeLinkCheck) { new Notice('已有 COS 链接体检正在运行'); return; }
 		const settings = { ...this.settings }, generation = this.credentialGeneration;
 		try { defaultObjectOrigin(settings); } catch { new Notice('请先配置合法的 COS 存储桶和地域'); return; }
 		const checker = new LinkChecker(this.app, settings, async note => (await this.transaction().snapshot(note)).text, () => this.vaultRevision);
@@ -420,7 +420,7 @@ export default class TencentCosPlugin extends Plugin {
 		return confirmed;
 	}
 	private async runBatch(direction: 'upload' | 'download'): Promise<void> {
-		if (this.activeBatch || this.batchPending) { this.batchProgress?.open(); new Notice('已有批量任务正在运行，请在进度窗口查看或取消'); return; }
+		if (this.activeBatch || this.batchPending) { new Notice('已有批量任务正在运行，请在进度窗口查看或取消'); return; }
 		// Reserve before awaiting unlock so repeated commands cannot overlap planning.
 		if (!this.isConfigured()) { new Notice('请先配置 COS 设置'); return; }
 		const generation = this.credentialGeneration;
@@ -434,13 +434,16 @@ export default class TencentCosPlugin extends Plugin {
 			const plan = await runner.plan(direction, count => progress?.update(`正在预演，已扫描 ${count} 篇笔记…`));
 			progress.finish(); progress = undefined; this.batchProgress = null;
 			const choice = runner.token.cancelled ? 'cancel' : await previewBatch(this.app, formatBatchPlan(plan));
-			if (choice === 'preview') { showBatchReport(this.app, formatBatchPlan(plan)); return; }
+			if (choice === 'preview') { new Notice('批量预演完成：未执行任何操作'); return; }
 			if (choice !== 'start') return;
 			this.assertOperationActive(generation);
 			// Starting the preview explicitly confirms the displayed permanent deletion policy.
 			progress = new BatchProgressModal(this.app, () => runner.cancel()); this.batchProgress = progress; progress.open();
 			const report = await runner.run(plan, state => progress?.update(`${state.cancelling ? '正在取消，等待在途操作结束；' : ''}笔记 ${state.processedNotes}/${state.totalNotes}，引用 ${state.processedReferences}/${state.totalReferences}；成功 ${state.success}，失败 ${state.failed}，去重 ${state.deduped}，取消 ${state.cancelled}`), true);
-			showBatchReport(this.app, formatBatchReport(report));
+			// 只有存在失败、取消或需关注项时才弹报告；全部成功只用 Notice 汇总。
+			const needsReport = report.failed > 0 || report.failedNotes > 0 || report.cancelled > 0 || report.failures.length > 0
+				|| report.uncommittedCount > 0 || report.backupWarningCount > 0;
+			if (needsReport) showBatchReport(this.app, formatBatchReport(report));
 			new Notice(`${direction === 'upload' ? '批量附件同步' : '批量下载'}完成：成功改链 ${report.success}，失败 ${report.failed}，取消 ${report.cancelled}`);
 		} catch (error) { new Notice(`批量操作失败：${getErrorMessage(error)}`); }
 		finally { progress?.finish(); this.batchProgress = null; this.activeBatch = null; this.batchPending = false; }

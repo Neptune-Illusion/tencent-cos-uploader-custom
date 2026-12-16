@@ -5,6 +5,117 @@ import { vi } from 'vitest';
 
 export const Platform = { isDesktop: true, isMobile: false };
 
+/** 最小 DOM 节点模拟：支持 Obsidian 的 createEl/createDiv/createSpan 与 class 操作 */
+export class FakeElement {
+	tagName: string;
+	className = '';
+	textContent = '';
+	children: FakeElement[] = [];
+	attrs: Record<string, string> = {};
+	parent: FakeElement | null = null;
+	private classes = new Set<string>();
+	classList: { add: (...names: string[]) => void; remove: (...names: string[]) => void; contains: (name: string) => boolean; toggle: (name: string, force?: boolean) => void };
+
+	constructor(
+		tag = 'div',
+		options?: string | { cls?: string; text?: string; attr?: Record<string, string> },
+	) {
+		this.tagName = tag.toUpperCase();
+		const opts = typeof options === 'string' ? { cls: options } : options;
+		if (opts?.cls) this.addClass(...opts.cls.split(/\s+/));
+		if (opts?.text !== undefined) this.textContent = opts.text;
+		if (opts?.attr) this.attrs = { ...opts.attr };
+		this.classList = {
+			add: (...names) => this.addClass(...names),
+			remove: (...names) => {
+				for (const name of names) this.classes.delete(name);
+				this.syncClassName();
+			},
+			contains: (name) => this.classes.has(name),
+			toggle: (name, force) => {
+				const next = force === undefined ? !this.classes.has(name) : force;
+				if (next) this.classes.add(name); else this.classes.delete(name);
+				this.syncClassName();
+			},
+		};
+	}
+
+	private syncClassName(): void {
+		this.className = [...this.classes].join(' ');
+	}
+
+	addClass(...names: string[]): this {
+		for (const name of names) {
+			for (const part of name.split(/\s+/)) if (part) this.classes.add(part);
+		}
+		this.syncClassName();
+		return this;
+	}
+
+	removeClass(...names: string[]): this {
+		for (const name of names) for (const part of name.split(/\s+/)) if (part) this.classes.delete(part);
+		this.syncClassName();
+		return this;
+	}
+
+	toggleClass(name: string, force?: boolean): this {
+		const next = force === undefined ? !this.classes.has(name) : force;
+		if (next) this.classes.add(name); else this.classes.delete(name);
+		this.syncClassName();
+		return this;
+	}
+
+	hasClass(name: string): boolean {
+		return this.classes.has(name);
+	}
+
+	createEl(tag: string, options?: string | { cls?: string; text?: string; attr?: Record<string, string> }): FakeElement {
+		const el = new FakeElement(tag, options);
+		el.parent = this;
+		this.children.push(el);
+		return el;
+	}
+
+	createDiv(options?: string | { cls?: string; text?: string; attr?: Record<string, string> }): FakeElement {
+		return this.createEl('div', options);
+	}
+
+	createSpan(options?: string | { cls?: string; text?: string; attr?: Record<string, string> }): FakeElement {
+		return this.createEl('span', options);
+	}
+
+	appendChild(child: FakeElement): FakeElement {
+		child.parent = this;
+		this.children.push(child);
+		return child;
+	}
+
+	empty(): void {
+		this.children = [];
+		this.textContent = '';
+	}
+
+	setAttribute(name: string, value: string): void {
+		this.attrs[name] = value;
+	}
+
+	setAttr(name: string, value: string): void {
+		this.attrs[name] = value;
+	}
+
+	setText(text: string): this {
+		this.textContent = text;
+		return this;
+	}
+
+	/** 深度优先收集所有后代（含自身） */
+	findAll(predicate: (el: FakeElement) => boolean): FakeElement[] {
+		const found: FakeElement[] = predicate(this) ? [this] : [];
+		for (const child of this.children) found.push(...child.findAll(predicate));
+		return found;
+	}
+}
+
 /** 记录所有 Notice 文本，便于断言 */
 export class Notice {
 	static messages: string[] = [];
@@ -57,7 +168,7 @@ export class Plugin {
 }
 
 export class PluginSettingTab {
-	containerEl = { empty: vi.fn() };
+	containerEl = new FakeElement('div', { cls: 'vertical-tab-content' });
 	constructor(
 		public app: unknown,
 		public plugin: unknown,
@@ -119,9 +230,14 @@ export class FakeDropdownComponent {
 export class FakeButtonComponent {
 	text = '';
 	disabled = false;
+	cta = false;
 	clickHandler: (() => unknown) | null = null;
 	setButtonText(text: string): this {
 		this.text = text;
+		return this;
+	}
+	setCta(): this {
+		this.cta = true;
 		return this;
 	}
 	setDisabled(disabled: boolean): this {
@@ -144,6 +260,8 @@ export class Setting {
 	toggle: FakeToggleComponent | null = null;
 	dropdown: FakeDropdownComponent | null = null;
 	button: FakeButtonComponent | null = null;
+	settingEl = new FakeElement('div', { cls: 'setting-item' });
+	heading = false;
 
 	constructor(public readonly containerEl: unknown) {
 		Setting.instances.push(this);
@@ -152,7 +270,8 @@ export class Setting {
 		this.name = name;
 		return this;
 	}
-	setHeading(): this { return this; }
+	setHeading(): this { this.heading = true; return this; }
+	setClass(cls: string): this { this.settingEl.addClass(cls); return this; }
 	setDesc(desc: string): this {
 		this.desc = desc;
 		return this;
@@ -208,6 +327,7 @@ export class ButtonComponent {
 
 export class Modal {
 	static lastInstance: Modal | null = null;
+	modalEl = new FakeElement('div', { cls: 'modal' });
 	contentEl = {
 		empty: vi.fn(),
 		createEl: vi.fn(() => ({ textContent: '' })),
