@@ -1,4 +1,29 @@
-# 阶段 8–9 实施记录（当前）
+# CODEX-REVIEW B1～B5 修复记录（2026-12-16，当前）
+
+本轮逐项修复 `docs/CODEX-REVIEW.md` 的全部五个阻塞问题。以下为本次源码与模拟环境回归结果；后文 Hermes 实测表保留为历史交接，不能替代本轮边界复测或移动端发布验收。
+
+| 阻塞项 | 修复文件与行为 | 新增回归测试 |
+| --- | --- | --- |
+| B1 引用遗漏与误删/孤儿误报 | `src/attachment-links.ts` 区分可替换引用与保护扫描：嵌套链接只改内层，保护扫描保留内外目的地，并读取完整/折叠/简写引用式定义及标题、转义路径；引用式定义只保护，不直接改写。`src/attachment-cleanup.ts` 联合磁盘、未保存视图及 Obsidian `resolvedLinks`；未知语法、异常路径、歧义同名、扫描/删除间编辑变化均保留。`src/link-checker.ts` 使用保护扫描，无法证明完整及发布前编辑器变化时不输出确定孤儿清单。 | `tests/review-regressions.test.ts`：跨篇、排除笔记、未保存视图、trash/permanent、下载提交冲突后的暂存回滚、元数据引用、嵌套 HTML、未解析语法、异常百分号、转义定义与删除前新增引用。`tests/link-checker.test.ts`：嵌套/三种引用式 COS 图片不报孤儿，未知/破损/HTML 语法不发布确定清单，异步复查间未保存内容变化撤销清单。 |
+| B2 刷新覆盖用户编辑 | `src/main.ts` 刷新复用共享 `NoteTransaction` 的锁与权威快照；`src/attachment-links.ts` 提供 destination 精确位置，保留标题、文字、代码/注释中的同 URL；一次提交后才提示完成。`src/note-transaction.ts` 同时保存磁盘基线，提交前检查视图和磁盘冲突，保存后确认落盘。 | `tests/review-regressions.test.ts`：异步签名期间磁盘/编辑器/打开视图时的磁盘编辑保留并报冲突；未保存正文、代码/注释、重复 URL、标题/文字同 URL、嵌套图片；共享锁串行及实际 `NoteSyncService` 上传交错；保存失败不宣告完成。 |
+| B3 下载本地链接未编码 | `src/attachment-links.ts` 对原始本地目标按路径段编码一次，包括空格、括号、百分号、锚点和 wiki 分隔符；图片也使用安全目标。`src/note-sync-service.ts` 使用新建 `TFile.path` 完整路径，避免缩短路径后落到别处同名附件。 | `tests/review-regressions.test.ts`：PNG/PDF 实际下载→一次提交→重新提取→解析到同一 TFile，覆盖空格目录、中文、平衡/不平衡括号、字面 `%20`、`#`、方括号/竖线/问号、同名路径。保留原下载测试，将两处短链接断言更新为完整路径。 |
+| B4 图片处理缺少全局预算 | `src/image-pipeline.ts` 模块级信号量覆盖准备、解码、画布、编码与释放，跨实例全局限 1。集中常量：源像素最多 16,000,000；单画布最多 64 MiB；估算总量最多 128 MiB（源 RGBA + 输出画布/编码工作区 + 输入/Blob）。PNG/JPEG/WebP/BMP/AVIF 容器头可识别时先检查，解码后在创建画布前再次检查；缩小目标尺寸不能绕过源预算。超预算整体原图回退并给一条明确提示，finally 释放 bitmap/object URL/画布。 | `tests/image-pipeline.test.ts`：跨三个 pipeline 实例同时处理的资源峰值为 1；12000×10000 压缩/水印/缩小仍回退；4000×4000 估算内存超预算；五类容器头超预算时不调用 decode/canvas；失败释放槽、排队取消、资源归零。 |
+| B5 加密后无法新增备份账号 | `src/settings.ts` 加密模式的备份 ID/Key 暂存于表单，通过“保存备份账号”一起提交。`src/main.ts` 与 `src/credential-vault.ts` 新增 `updateBackupCredentials`，在 `SettingsStore.transact` 内验证主密码、加密并持久化，全部成功后才统一更新设置、锁定旧会话并释放旧上传器；两项清空原子恢复主账号复用，半对拒绝。 | `tests/review-regressions.test.ts`：真实设置 UI→插件→CredentialVault→SettingsStore→模拟磁盘事务；持久化等待期间仍是旧设置/会话/上传器；新增成功、重启解锁主备、替换及清空；错误密码、加密失败、写入失败、取消均保留旧配置且可重试。 |
+
+本轮验证（使用仓库现有依赖；未安装依赖）：
+
+- `pnpm test`：**30 个文件、681 项全部通过**，原 631 项保留，新增 50 项。共享异步测试辅助函数等待增加到 30 个微任务，让磁盘基线复查与落盘确认完成后再断言。
+- `pnpm exec tsc --noEmit --skipLibCheck --incremental false`：通过。
+- `pnpm exec eslint src tests`：**0 error、41 warning**（界面大小写、旧设置 API、平台/测试约定等）；未使用自动修复。
+- 按生产 esbuild 参数执行 `write:false` 内存构建：通过，输出 **307979 字节**，运行时 external 仅 `obsidian`。未执行会覆盖 `main.js` 的 `pnpm build`。
+- `git diff --check`：通过（本轮工作区 diff）。
+- 未修改 `main.js`、`manifest.json`、README 或依赖；未部署、未访问/操作 Obsidian 测试库或生产库、未请求真实 COS。
+
+仍需 Hermes：重新运行 `pnpm test` / `pnpm build`；在授权测试环境复测上述 B1～B5 的 Obsidian 实际解析/编辑/落盘/设置交互。重点核对嵌套/引用式共享附件两种删除模式及孤儿清单、未保存编辑与刷新/批量交错、复杂附件路径往返、加密复用模式新增独立备份并上传。iOS/Android 的大图预算回退、并发内存峰值与最低 Obsidian 版本兼容性、真实大库规模仍未实测，不能标为已验收。尺寸头损坏/未知布局只能在解码后复查，预算为估算而非浏览器进程内存硬上限，移动端真机仍是发布门槛。
+
+---
+
+# 阶段 8–9 实施记录（历史交接）
 
 本轮按工单明确的 FR 范围编号：阶段 8 交付 FR-04 只读链接体检与 FR-11 当前笔记图片命令；阶段 9 更新 README、实施对照和独立插件 1.2.0 元数据。`DESIGN.md` 第 6 节原提交编号不同，以本轮范围为准。阶段 1–7 为已合入基线（26 个文件、582 个测试）。Codex 本轮未运行正式构建/部署；Hermes 已在 Mac 真实测试库完成部署与实测，结果见下表及「Hermes 构建/部署/实测交接」。
 

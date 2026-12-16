@@ -190,5 +190,5 @@ export function createEnv(settings: Partial<TencentCosSettings> = {}): Env {
 
 /** 等待已触发但未 await 的异步任务（如 `void promise`）执行完 */
 export async function flushPromises(): Promise<void> {
-	for (let i = 0; i < 10; i++) await Promise.resolve();
+	for (let i = 0; i < 30; i++) await Promise.resolve();
 }

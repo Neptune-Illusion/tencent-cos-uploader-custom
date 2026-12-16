@@ -79,3 +79,49 @@ describe('画布、尺寸、质量、水印和回退', () => {
 		const abort = new AbortController(); abort.abort(); await expect(backend().pipeline.prepare(file(), settings(), abort.signal)).rejects.toThrow('取消');
 	});
 });
+
+describe('B4 global image resource budget', () => {
+	it('跨 ImagePipeline 实例并发三篇也只持有一个解码/画布/编码任务，退出后释放资源', async () => {
+		let active = 0, peak = 0; const events: string[] = [];
+		const tasks = Array.from({ length: 3 }, (_, i) => {
+			const b = backend(), decode = b.implementation.decode;
+			b.implementation.decode = vi.fn(async (blob: Blob) => { active++; peak = Math.max(active, peak); events.push(`decode${i}`); await new Promise(resolve => window.setTimeout(resolve, 1)); const decoded = await decode(blob); return { ...decoded, close: () => { events.push(`close${i}`); active--; decoded.close(); } }; });
+			return { b, promise: b.pipeline.prepare(file(), settings({ convertToWebp: true })) };
+		});
+		const results = await Promise.all(tasks.map(task => task.promise));
+		expect(peak).toBe(1); expect(active).toBe(0); expect(events).toEqual(['decode0', 'close0', 'decode1', 'close1', 'decode2', 'close2']);
+		for (const [i, { b }] of tasks.entries()) { expect(results[i].transformed).toBe(true); expect(b.close).toHaveBeenCalledOnce(); const canvas = vi.mocked(b.implementation.canvas).mock.results[0].value as HTMLCanvasElement; expect([canvas.width, canvas.height]).toEqual([0, 0]); }
+	});
+	it.each([
+		[12000, 10000, { compressImages: true }],
+		[12000, 10000, { watermarkEnabled: true, watermarkText: 'mark' }],
+		[12000, 10000, { maxImageWidth: 10 }],
+		[4000, 4000, { convertToWebp: true }],
+	])('源 %i×%i 超像素或估算内存预算，分配 canvas 前整体回退 %j', async (width, height, config) => {
+		const b = backend({ width, height }); const result = await b.pipeline.prepare(file(), settings(config));
+		expect(result).toMatchObject({ filename: 'image.png', extension: 'png', contentType: 'image/png', bytes: bytes('original') }); expect(result.md5).toBe(result.sourceMd5); expect(result.warnings).toEqual(['图片超出像素或估算内存预算，已回退原图上传']);
+		expect(b.implementation.canvas).not.toHaveBeenCalled(); expect(b.close).toHaveBeenCalledOnce();
+	});
+	it.each(['png', 'jpg', 'webp', 'bmp', 'avif'])('%s 容器头已知超预算则不解码，连尺寸缩小也不能绕过源预算', async extension => {
+		const data = new ArrayBuffer(64), view = new DataView(data);
+		if (extension === 'png') { view.setUint32(0, 0x89504e47); view.setUint32(12, 0x49484452); view.setUint32(16, 12000); view.setUint32(20, 10000); }
+		if (extension === 'jpg') { view.setUint16(0, 0xffd8); view.setUint16(2, 0xffc0); view.setUint16(4, 17); view.setUint8(6, 8); view.setUint16(7, 10000); view.setUint16(9, 12000); }
+		if (extension === 'webp') { for (const [at, tag] of [[0, 'RIFF'], [8, 'WEBP'], [12, 'VP8X']] as const) for (const [i, char] of [...tag].entries()) view.setUint8(at + i, char.charCodeAt(0)); view.setUint8(24, 11999 & 255); view.setUint16(25, 11999 >>> 8, true); view.setUint8(27, 9999 & 255); view.setUint16(28, 9999 >>> 8, true); }
+		if (extension === 'bmp') { view.setUint16(0, 0x424d); view.setInt32(18, 12000, true); view.setInt32(22, -10000, true); }
+		if (extension === 'avif') {
+			for (const [at, size, type] of [[0, 16, 'ftyp'], [16, 48, 'meta'], [28, 36, 'iprp'], [36, 28, 'ipco'], [44, 20, 'ispe']] as const) {
+				view.setUint32(at, size); for (const [i, char] of [...type].entries()) view.setUint8(at + 4 + i, char.charCodeAt(0));
+			}
+			view.setUint32(8, 0x61766966); view.setUint32(56, 12000); view.setUint32(60, 10000);
+		}
+		const b = backend(), result = await b.pipeline.prepare(new File([data], `big.${extension}`), settings({ convertToWebp: true, maxImageWidth: 10 }));
+		expect(result.bytes).toEqual(data); expect(result.warnings[0]).toContain('预算'); expect(b.implementation.decode).not.toHaveBeenCalled(); expect(b.implementation.canvas).not.toHaveBeenCalled();
+	});
+	it('前一个处理失败也释放全局槽，排队取消不进入 decode', async () => {
+		const first = backend({ fail: 'decode' }), next = backend(), abort = new AbortController();
+		const firstTask = first.pipeline.prepare(file(), settings({ convertToWebp: true }));
+		const cancelled = next.pipeline.prepare(file(), settings({ convertToWebp: true }), abort.signal); abort.abort();
+		await expect(cancelled).rejects.toThrow('取消'); await firstTask; expect(next.implementation.decode).not.toHaveBeenCalled();
+		expect((await next.pipeline.prepare(file(), settings({ convertToWebp: true }))).transformed).toBe(true);
+	});
+});

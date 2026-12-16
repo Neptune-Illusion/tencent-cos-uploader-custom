@@ -10,6 +10,7 @@ import {
 import {
 	buildRemoteAttachmentLink,
 	extractAttachmentLinks,
+	type Replacement,
 } from './attachment-links';
 import { ImageResizer } from './image-resizer';
 import { confirmOperation, requestMasterPassword, previewBatch, BatchProgressModal, showBatchReport, requestOrphanCheck, showLinkCheckReport } from './modal';
@@ -158,6 +159,18 @@ export default class TencentCosPlugin extends Plugin {
 			password = fields.password;
 		}
 		await vault.updateSecret(role, value, password);
+		Object.assign(this.settings, store.value);
+		this.lockCredentials();
+	}
+	async updateBackupCredentials(secretId: string, secretKey: string): Promise<void> {
+		const { store, vault } = this.services();
+		let password: string | undefined;
+		if (store.value.encryptSecretKey) {
+			const fields = await requestMasterPassword(this.app, 'unlock', '验证主密码以保存备份账号');
+			if (!fields) return;
+			password = fields.password;
+		}
+		await vault.updateBackupCredentials(secretId.trim(), secretKey, password);
 		Object.assign(this.settings, store.value);
 		this.lockCredentials();
 	}
@@ -502,39 +515,25 @@ export default class TencentCosPlugin extends Plugin {
 		const generation = this.credentialGeneration;
 
 		try {
-			const content = await this.app.vault.read(note);
-			const imageUrls = [...content.matchAll(/!\[.*?\]\((.*?)\)/g)].map(
-				(match) => match[1] ?? '',
-			);
-			if (imageUrls.length === 0) {
-				new Notice('未找到图片链接');
-				return;
-			}
-
-			let updated = content;
-			for (const url of imageUrls) {
-				try {
-					if (!uploader.isCosUrl(url)) continue;
-					const fullKey = uploader.getObjectKeyFromUrl(url);
-					if (!fullKey) throw new Error('无法解析 COS 对象路径');
-					const { pathname } = new URL(url);
-					const fileName = decodeURIComponent(
-						pathname.substring(pathname.lastIndexOf('/') + 1),
-					);
-					const signedUrl = await uploader.signObjectUrl(fullKey);
-					updated = updated.replace(url, () => signedUrl);
-					new Notice(`图片 ${fileName} 有效期已刷新`);
-				} catch (error) {
-					new Notice(`刷新图片 ${uploader.getObjectKeyFromUrl(url) ?? '未知对象'} 失败: ${getErrorMessage(error)}`);
-					console.error('Refresh error:', error);
-				}
-			}
-
-			if (updated !== content) {
+			const transaction = this.transaction();
+			await transaction.withLock(note, async () => {
 				this.assertOperationActive(generation);
-				await this.app.vault.modify(note, updated);
-				new Notice('所有图片链接有效期已刷新');
-			}
+				const snapshot = await transaction.snapshot(note);
+				const links = extractAttachmentLinks(snapshot.text).filter(link => link.isImage && link.isExternal && uploader.isCosUrl(link.path));
+				if (!links.length) { new Notice('未找到图片链接'); return; }
+				const replacements: Replacement[] = [];
+				for (const link of links) {
+					try {
+						this.assertOperationActive(generation);
+						const fullKey = uploader.getObjectKeyFromUrl(link.path);
+						if (!fullKey) throw new Error('无法解析 COS 对象路径');
+						const signedUrl = await uploader.signObjectUrl(fullKey);
+						if (!link.destination) throw new Error('图片链接无法按位置替换');
+						replacements.push({ ...link.destination, expectedRaw: snapshot.text.slice(link.destination.start, link.destination.end), text: signedUrl });
+					} catch (error) { new Notice(`刷新图片 ${uploader.getObjectKeyFromUrl(link.path) ?? '未知对象'} 失败: ${getErrorMessage(error)}`); }
+				}
+				if (await transaction.commit(snapshot, replacements, () => this.assertOperationActive(generation))) new Notice('所有图片链接有效期已刷新');
+			});
 		} catch (error) {
 			new Notice(`处理失败: ${getErrorMessage(error)}`);
 			console.error('Process error:', error);

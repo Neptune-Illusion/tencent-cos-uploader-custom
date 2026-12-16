@@ -5,6 +5,7 @@ import type { RequestAdapter } from '../src/cos-client';
 import { createEnv, makeFile, CONFIGURED } from './helpers/env';
 import { page, response } from './helpers/cos';
 import { deferred } from './helpers/sync';
+import { editableView } from './helpers/editor';
 
 const origin = 'https://b-125.cos.ap-guangzhou.myqcloud.com';
 function setup(text: string, options = {}) {
@@ -167,5 +168,32 @@ describe('FR-04 孤儿完整分页与只读保护', () => {
 			await env.checker.findOrphans(report, { listObjectsPage: list });
 			expect(report.orphans.state).toBe('incomplete'); expect(report.orphans.objects).toEqual([]);
 		}
+	});
+});
+
+describe('B1 complete reference coverage before orphan publication', () => {
+	it('逐篇异步复查期间已复查笔记新增未保存引用，不发布确定孤儿清单', async () => {
+		const env = setup('plain'); const view = editableView(env, env.note, 'plain');
+		const other = makeFile('other.md'); env.contents.set(other, 'other'); const report = await env.checker.scan();
+		const read = env.app.vault.read.getMockImplementation()!;
+		env.app.vault.read.mockImplementation(async note => { if (note === other) view.editor.setValue(link('assets/pic.png')); return read(note); });
+		await env.checker.findOrphans(report, { listObjectsPage: vi.fn(async () => page([{ key: 'assets/pic.png', size: 5 }])) });
+		expect(report.orphans.state).toBe('incomplete'); expect(report.orphans.objects).toEqual([]);
+	});
+	it.each([
+		`[${link('assets/pic.png')}](https://example.com)`,
+		`![pic][shared]\n[shared]: ${origin}/assets/pic.png`,
+		`![shared][]\n[shared]: <${origin}/assets/pic.png>`,
+		`![shared]\n[shared]: ${origin}/assets/pic.png`,
+	])('嵌套/引用式 COS 图片不会被误报为孤儿：%s', async text => {
+		const env = setup(''); env.contents.set(makeFile('Archive/other.md'), text);
+		const report = await env.checker.scan(); expect(report.scanComplete).toBe(true); expect(report.referenceCount).toBe(1); expect(report.links[0].key).toBe('assets/pic.png');
+		await env.checker.findOrphans(report, { listObjectsPage: vi.fn(async () => page([{ key: 'assets/pic.png', size: 5 }, { key: 'unused.png', size: 7 }])) });
+		expect(report.orphans).toMatchObject({ state: 'complete', objects: [{ key: 'unused.png', size: 7 }] });
+	});
+	it.each(['![pic][unknown]', `<img src="${origin}/assets/pic.png">`, `![broken](${origin}/assets/pic.png`])('无法证明完整的语法不发布确定清单：%s', async text => {
+		const env = setup(text), report = await env.checker.scan(), list = vi.fn(async () => page([{ key: 'assets/pic.png', size: 5 }]));
+		expect(report.scanComplete).toBe(false); await env.checker.findOrphans(report, { listObjectsPage: list });
+		expect(list).not.toHaveBeenCalled(); expect(report.orphans.state).toBe('incomplete'); expect(report.orphans.objects).toEqual([]);
 	});
 });

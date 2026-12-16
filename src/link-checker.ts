@@ -1,10 +1,11 @@
 import type { App, TFile } from 'obsidian';
-import { extractAttachmentLinks } from './attachment-links';
+import { scanAttachmentReferences } from './attachment-links';
 import { parseConfiguredCosUrl, defaultObjectOrigin, validateCustomDomain } from './domain-policy';
 import { parseObjectsPage, requestAdapter, type ObjectResponse, type ListedObject, type RequestAdapter } from './cos-client';
 import { sanitizeObjectPath } from './naming';
 import { CancelToken, Semaphore, batchConcurrency } from './operation-control';
 import { redactReport } from './note-sync-service';
+import { NoteTransaction } from './note-transaction';
 import type { TencentCosSettings } from './types';
 
 export interface LinkReference { notePath: string; line: number }
@@ -27,9 +28,13 @@ export class LinkChecker {
 	private readonly snapshots = new Map<TFile, string>();
 	private scanRevision = 0;
 	private lastProgress = 0;
+	private readonly transaction: NoteTransaction;
 	constructor(private readonly app: App, private readonly settings: TencentCosSettings,
 		private readonly readNote: (note: TFile) => Promise<string> = note => app.vault.read(note),
-		private readonly revision: () => number = () => 0, private readonly request: RequestAdapter = requestAdapter) { }
+		private readonly revision: () => number = () => 0, private readonly request: RequestAdapter = requestAdapter) { this.transaction = new NoteTransaction(app); }
+	private viewsMatchSnapshots(): boolean {
+		return [...this.snapshots].every(([note, text]) => this.transaction.views(note).every(view => view.file?.path === note.path && view.editor.getValue() === text));
+	}
 	cancel(): void { this.token.cancel(); }
 	private progress(callback: ((state: LinkCheckProgress) => void) | undefined, state: LinkCheckProgress, force = false): void {
 		if (force || Date.now() - this.lastProgress >= 150) { this.lastProgress = Date.now(); callback?.(state); }
@@ -51,7 +56,9 @@ export class LinkChecker {
 			if (this.token.cancelled) break;
 			try {
 				const text = await this.readNote(note); this.snapshots.set(note, text);
-				for (const link of extractAttachmentLinks(text)) {
+				const scan = scanAttachmentReferences(text);
+				if (!scan.complete) { report.scanComplete = false; report.warnings.push(`${note.path}：引用语法无法完整解析，不能确定孤儿对象`); }
+				for (const link of scan.links) {
 					if (!link.isExternal) continue;
 					const object = parseConfiguredCosUrl(link.path, this.settings);
 					if (!object) {
@@ -70,6 +77,7 @@ export class LinkChecker {
 		report.links = [...urls.values()]; report.objectCount = keys.size;
 		report.cancelled = this.token.cancelled;
 		report.scanComplete &&= !report.cancelled && this.scanRevision === this.revision();
+		if (!this.viewsMatchSnapshots()) { report.scanComplete = false; report.warnings.push('编辑视图与引用快照不同，无法完整判断孤儿对象'); }
 		this.progress(onProgress, { phase: 'scan', completed: report.scannedNotes, total: notes.length }, true);
 		return report;
 	}
@@ -126,6 +134,7 @@ export class LinkChecker {
 			}
 			if (this.token.cancelled) { report.cancelled = true; return; }
 			if (this.scanRevision !== this.revision()) throw new Error('引用扫描后笔记发生变化');
+			if (!this.viewsMatchSnapshots()) throw new Error('引用扫描后编辑视图发生变化');
 			const referenced = new Set(report.links.map(item => item.key));
 			const orphans = [...objects.values()].filter(item => !referenced.has(item.key));
 			report.orphans = { state: 'complete', objects: orphans, totalBytes: orphans.reduce((sum, item) => sum + item.size, 0) };

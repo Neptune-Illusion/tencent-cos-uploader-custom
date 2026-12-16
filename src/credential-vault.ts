@@ -101,6 +101,17 @@ export class CredentialVault {
 		});
 		this.lock();
 	}
+	async updateBackupCredentials(secretId: string, secretKey: string, password?: string): Promise<void> {
+		if (Boolean(secretId) !== Boolean(secretKey)) throw new Error('备份账号 SecretId 和 SecretKey 必须同时填写');
+		await this.store.transact(async current => {
+			const candidate = { ...current, backupSecretId: secretId };
+			if (!current.encryptSecretKey) return { ...candidate, backupSecretKey: secretKey, backupSecretKeyEncrypted: null };
+			if (!password) throw new Error('更新密文需要验证当前主密码');
+			const secrets = await this.decrypt(current, password);
+			return this.encrypted(candidate, { ...secrets, backup: secretKey }, password);
+		});
+		this.lock();
+	}
 }
 
 /** SecretStore 是凭据服务的语义别名，不另存一份明文状态。 */

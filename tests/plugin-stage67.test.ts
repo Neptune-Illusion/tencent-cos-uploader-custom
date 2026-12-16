@@ -60,7 +60,7 @@ describe('旧入口统一服务和安全规则', () => {
 			env.app.workspace.getActiveFile.mockReturnValue(note); env.contents.set(note, '![a](https://cos/a.png)');
 			env.app.vault.createBinary.mockImplementation(async path => { const file = makeFile(path); window.setTimeout(() => env.handler<(file: unknown) => void>('vault:create')(file), 100); return file; });
 			await env.internals.downloadCosAttachmentsInNote(note); await vi.advanceTimersByTimeAsync(1500);
-			expect(uploader.uploadFile).not.toHaveBeenCalled(); expect(env.contents.get(note)).toBe('![[a.png]]');
+			expect(uploader.uploadFile).not.toHaveBeenCalled(); expect(env.contents.get(note)).toBe('![[attachments/a.png]]');
 		} finally { vi.useRealTimers(); }
 	});
 	it('create 调度绑定原笔记，延迟期间切换活动文件不会串写', async () => {

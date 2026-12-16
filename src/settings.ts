@@ -247,8 +247,23 @@ export class TencentCosSettingTab extends PluginSettingTab {
 		new Setting(this.containerEl).setName('备份桶').setHeading();
 		this.addToggleSetting({ key: 'enableBackupBucket', name: '启用备份桶', desc: '主桶成功后上传相同字节；主桶去重命中也检查并补传备份。笔记始终引用主桶。' });
 		for (const [key, name] of [['backupBucket', '备份 Bucket'], ['backupRegion', '备份 Region'], ['backupPrefix', '备份路径前缀'], ['backupCustomDomain', '备份自定义域名'], ['backupSecretId', '备份 Secret Id'], ['backupSecretKey', '备份 Secret Key']] as const) {
+			if (this.plugin.settings.encryptSecretKey && key.startsWith('backupSecret')) continue;
 			this.addTextSetting({ key, name, desc: key === 'backupSecretKey' || key === 'backupSecretId' ? '两项均空时复用主桶凭据；独立账号必须成对填写。加密时使用下方保存密文入口。' : '备份使用独立目标与去重索引；路径不包含主桶前缀。', placeholder: '' });
 		}
+		if (this.plugin.settings.encryptSecretKey) {
+			let pendingId = this.plugin.settings.backupSecretId, pendingKey = '';
+			new Setting(this.containerEl).setName('备份 Secret Id').setDesc('与新备份密钥一起提交；两项留空恢复复用主账号。')
+				.addText(text => text.setValue(pendingId).onChange(value => { pendingId = value; }));
+			new Setting(this.containerEl).setName('备份 Secret Key').setDesc('验证主密码、加密及保存成功后统一切换备份账号。')
+				.addText(text => { text.inputEl.type = 'password'; text.onChange(value => { pendingKey = value; }); })
+				.addButton(button => button.setButtonText('保存备份账号').onClick(async () => {
+					button.setDisabled(true);
+					try { await this.plugin.updateBackupCredentials(pendingId, pendingKey); pendingKey = ''; this.display(); }
+					catch (error) { new Notice(error instanceof Error ? error.message : '备份账号保存失败'); }
+					finally { button.setDisabled(false); }
+				}));
+		}
+
 		new Setting(this.containerEl).setName('备份失败策略').setDesc('warn：改为主桶链接并提示；abort：保留原文和本地文件。warn 后需按失败 key 单独补备份，重跑批量不会修复已有远程链接。').addDropdown((dropdown) => dropdown
 			.addOption('warn', '警告并继续').addOption('abort', '中止该资源').setValue(this.plugin.settings.backupFailurePolicy)
 			.onChange(async (value) => { if (value !== 'warn' && value !== 'abort') return; this.plugin.settings.backupFailurePolicy = value; await this.plugin.saveSettings(); }));
@@ -319,18 +334,16 @@ export class TencentCosSettingTab extends PluginSettingTab {
 					try { await this.plugin.manageMasterPassword('clear'); this.display(); }
 					catch (error) { new Notice(error instanceof Error ? error.message : '清除失败'); }
 				}));
-			for (const role of ['primary', 'backup'] as const) {
-				let pending = '';
-				new Setting(this.containerEl).setName(role === 'primary' ? '更新主桶 SecretKey' : '更新备份 SecretKey')
-					.setDesc('输入新密钥后点击保存；需要再次验证当前主密码，不显示已有密钥。')
-					.addText((text) => { text.inputEl.type = 'password'; text.onChange((value) => { pending = value; }); })
-					.addButton((button) => button.setButtonText('保存密文').onClick(async () => {
-						button.setDisabled(true);
-						try { await this.plugin.updateSecret(role, pending); pending = ''; this.display(); }
-						catch (error) { new Notice(error instanceof Error ? error.message : '保存失败'); }
-						finally { button.setDisabled(false); }
-					}));
-			}
+			let pending = '';
+			new Setting(this.containerEl).setName('更新主桶 SecretKey')
+				.setDesc('输入新密钥后点击保存；需要再次验证当前主密码，不显示已有密钥。')
+				.addText((text) => { text.inputEl.type = 'password'; text.onChange((value) => { pending = value; }); })
+				.addButton((button) => button.setButtonText('保存密文').onClick(async () => {
+					button.setDisabled(true);
+					try { await this.plugin.updateSecret('primary', pending); pending = ''; this.display(); }
+					catch (error) { new Notice(error instanceof Error ? error.message : '保存失败'); }
+					finally { button.setDisabled(false); }
+				}));
 		}
 	}
 

@@ -327,7 +327,7 @@ describe('downloadCosAttachmentsInNote', () => {
 			'notes/n.md',
 		);
 		expect(contents.get(note)).toBe(
-			'![[a.png|300]] [file](doc.pdf) ![x](https://other.com/b.png)',
+			'![[attachments/a.png|300]] [file](attachments/doc.pdf) ![x](https://other.com/b.png)',
 		);
 	});
 

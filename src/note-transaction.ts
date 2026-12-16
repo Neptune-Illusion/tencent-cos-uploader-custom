@@ -2,7 +2,7 @@ import { MarkdownView, type App, type Editor, type TFile } from 'obsidian';
 import { applyReplacements, type Replacement } from './attachment-links';
 
 export interface EditorBinding { editor: Editor; file: TFile | null; save?: () => Promise<void> }
-export interface NoteSnapshot { note: TFile; path: string; text: string; views: EditorBinding[] }
+export interface NoteSnapshot { note: TFile; path: string; text: string; diskText: string; views: EditorBinding[] }
 /** 所有入口共享此实例；锁覆盖快照、传输和提交，释放失败也不会阻塞后续重跑。 */
 export class NoteTransaction {
 	private readonly locks = new Map<string, Promise<void>>();
@@ -26,9 +26,10 @@ export class NoteTransaction {
 	async snapshot(note: TFile, binding?: EditorBinding): Promise<NoteSnapshot> {
 		const views = this.views(note);
 		if (binding && !views.some(x => x.editor === binding.editor)) views.push(binding);
-		const text = views.length ? views[0].editor.getValue() : await this.app.vault.read(note);
+		const diskText = await this.app.vault.read(note);
+		const text = views.length ? views[0].editor.getValue() : diskText;
 		if (views.some(x => x.file?.path !== note.path || x.editor.getValue() !== text)) throw new Error('笔记存在不同内容的编辑视图，提交冲突');
-		return { note, path: note.path, text, views };
+		return { note, path: note.path, text, diskText, views };
 	}
 	async commit(snapshot: NoteSnapshot, replacements: Replacement[], active: () => void, guard: () => void = () => undefined): Promise<boolean> {
 		if (!replacements.length) return false;
@@ -39,6 +40,8 @@ export class NoteTransaction {
 		const views = this.views(snapshot.note);
 		for (const prior of snapshot.views) if (!views.some(x => x.editor === prior.editor)) views.push(prior);
 		if (views.length) {
+			if (await this.app.vault.read(snapshot.note) !== snapshot.diskText) throw new Error('笔记磁盘内容已变化，提交冲突');
+			active(); guard();
 			if (views.some(x => x.file?.path !== snapshot.note.path || x.editor.getValue() !== snapshot.text)) throw new Error('笔记内容已变化，提交冲突');
 			// 一次 transaction；其它视图由 Obsidian 的文档同步更新。
 			const editor = views[0].editor;

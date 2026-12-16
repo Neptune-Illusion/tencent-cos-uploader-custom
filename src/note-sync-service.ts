@@ -100,7 +100,8 @@ export class NoteSyncService {
 							saved = await this.app.vault.createBinary(path, data.bytes);
 							staged.push({ file: saved, md5: await md5ArrayBuffer(data.bytes) }); downloaded.set(key, saved);
 						}
-						replacement = buildLocalAttachmentLink(link, saved, this.app.metadataCache.fileToLinktext(saved, note.path));
+						// 使用完整库内路径，避免同名文件及 fileToLinktext 缩短路径后的歧义。
+						replacement = buildLocalAttachmentLink(link, saved, saved.path);
 					} else {
 						const file = link.isExternal ? null : resolveLocalAttachment(this.app, link.path, note);
 						if (!link.isExternal && !file) throw new Error('无法唯一解析本地附件');
