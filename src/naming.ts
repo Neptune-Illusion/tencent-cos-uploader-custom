@@ -40,7 +40,7 @@ export function buildObjectKey(prefix: string, relativeKey: string): string {
 
 /** 输入必须是原始 key；字面 %20 会成为 %2520，中文和路径层级保留。 */
 export function encodeKeyForMarkdown(key: string): string {
-	const unsafe = new Set(Array.from("%()#?[]<>\"'`\\{}^|"));
+	const unsafe = new Set(Array.from("%()+&#?[]<>\"'`\\{}^|;=,$@"));
 	return Array.from(key, (character) => {
 		if (!unsafe.has(character) && !/\s/.test(character) && !hasControlCharacters(character)) return character;
 		return encodeURIComponent(character).replace(/[!'()*]/g, (value) => `%${value.charCodeAt(0).toString(16).toUpperCase()}`);

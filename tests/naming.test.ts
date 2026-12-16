@@ -22,5 +22,6 @@ describe('FR-05 naming', () => {
 	it('UTF-8 长度限制、中文保留、百分号/括号编码，无 query 二次编码', () => {
 		expect(() => buildObjectKey('', '中'.repeat(342))).toThrow('1024');
 		expect(encodeKeyForMarkdown('中/a (b)%20[#?].png')).toBe('中/a%20%28b%29%2520%5B%23%3F%5D.png');
+		expect(encodeKeyForMarkdown('MoE+知识图谱-x&y=1;z,w$q@r.png')).toBe('MoE%2B知识图谱-x%26y%3D1%3Bz%2Cw%24q%40r.png');
 	});
 });

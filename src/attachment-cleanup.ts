@@ -23,7 +23,7 @@ export class AttachmentCleanup {
 			}
 		};
 	}
-	async hasReferences(file: TFile): Promise<boolean> {
+	async hasReferences(file: TFile, strictIncomplete = false): Promise<boolean> {
 		const before = this.revision();
 		const notes = this.app.vault.getMarkdownFiles();
 		for (const note of notes) {
@@ -32,7 +32,14 @@ export class AttachmentCleanup {
 			const texts = [disk, ...this.transaction.views(note).map(x => x.editor.getValue())];
 			for (const text of texts) {
 				const scan = scanAttachmentReferences(text);
-				if (!scan.complete) throw new Error('引用语法无法完整解析，保留附件');
+				if (!scan.complete) {
+					// 无法完整解析的语法（如笔记内的 HTML 标签）只有在该笔记文本确实包含目标文件名/主干名时
+					// 才可能引用当前附件；完全不含目标名时不应阻断全库其它附件的安全清理。
+					const lower = text.toLowerCase();
+					const variants = [file.name, file.basename].flatMap(name => [name, encodeURIComponent(name)]).map(name => name.toLowerCase());
+					if (strictIncomplete || variants.some(name => name && lower.includes(name))) throw new Error('引用语法无法完整解析，保留附件');
+					continue;
+				}
 				for (const link of scan.links) {
 					if (link.isExternal) continue;
 					const resolved = resolveLocalAttachment(this.app, link.path, note, link.syntax);
@@ -85,7 +92,7 @@ export class AttachmentCleanup {
 				if (file.extension.toLowerCase() === 'md') throw new Error('Markdown 永不删除，暂存文件已保留');
 				this.active(); const version = this.revision();
 				const guardViews = this.viewGuard();
-				if (await this.hasReferences(file) || await md5ArrayBuffer(await this.app.vault.readBinary(file)) !== md5 || version !== this.revision()) throw new Error('暂存附件无法安全回滚，已保留');
+				if (await this.hasReferences(file, true) || await md5ArrayBuffer(await this.app.vault.readBinary(file)) !== md5 || version !== this.revision()) throw new Error('暂存附件无法安全回滚，已保留');
 				this.active(); guardViews(); await this.app.fileManager.trashFile(file);
 			} catch { failures.push({ stage: 'delete', target: 'primary', code: 'STAGED_RETAINED', raw: file.path, reason: '暂存附件未被引用但无法证明安全回滚，已保留' }); }
 		}

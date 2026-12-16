@@ -1,3 +1,9 @@
+# 1.2.1 热修复（2026-12-16）
+
+- 403 根因：对象 key 含 `+`（笔记标题 `..._moe+知识图谱`）时，`encodeKeyForMarkdown` 未把 `+` 编码进 URL 路径，而 COS 签名按 `%2B` 计算，`PUT` 返回 403。修复：将 `+ & = ; , $ @` 等保留字符加入路径编码集合，统一与签名规范化一致。
+- `CLEANUP_RETAINED` 根因：库内大量笔记含 `<font>` 等 HTML 标签，保护扫描标记不完整；原逻辑对全库任一笔记不完整即阻断所有附件删除。修复：`AttachmentCleanup.hasReferences` 在扫描不完整时仅当该笔记文本包含目标文件名/主干名（含 URL 编码形式）才保守保留；下载暂存回滚仍采用严格模式。
+- 回归：新增命名编码与清理测试，`pnpm test` 732 项全部通过；Mac 真实测试库验证：标题含 `+` 的笔记上传成功（key 中编码为 `%2B`）且本地图正常删除，含 HTML 无关笔记不再阻断清理；生成新版本 1.2.1。
+
 # Hermes 复核修复后的补充实测（2026-12-16，Mac 真实测试库）
 
 - 代码修复后 `pnpm test`：**31 个文件、731 个测试全部通过**；`pnpm build` 成功，main.js 重新部署到 `/Users/matcha/obsidian-cos-test-vault` 的 `tencent-cos-uploader-custom` 插件目录并重启加载。
