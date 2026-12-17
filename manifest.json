@@ -1,7 +1,7 @@
 {
 	"id": "tencent-cos-uploader-custom",
 	"name": "Tencent Cloud COS Uploader (Custom)",
-	"version": "1.2.6",
+	"version": "1.2.7",
 	"minAppVersion": "1.6.6",
 	"description": "Upload images and attachments to Tencent Cloud COS (腾讯云对象存储) seamlessly with link replacement, mobile support, and local trash cleanup.",
 	"author": "obsidian-link",
