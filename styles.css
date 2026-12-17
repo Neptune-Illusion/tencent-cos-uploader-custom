@@ -17,34 +17,47 @@
 	padding: 20px 24px 56px;
 }
 
-/* 页签栏：纯文字页签 + 当前项深色下划线 + 全宽细分隔线（滚动时吸顶） */
+/* 页签栏：纯文字页签 + 当前项深色下划线 + 全宽细分隔线（滚动时吸顶）。
+   九个页签必须保持单行：Windows 中文字体更宽时 wrap 会把最后一个页签甩到第二行，
+   所以用 nowrap + 横向滚动兜底，并用略紧凑的间距让常规窗口宽度下无需滚动。 */
 .tencent-cos-settings .cos-tabs {
 	position: sticky;
 	/* 容器 padding-top 为 20px，sticky 偏移以内容盒为基准，需负偏移才能贴住容器顶部 */
 	top: -20px;
 	z-index: 10;
 	display: flex;
-	flex-wrap: wrap;
-	gap: 0 4px;
+	flex-wrap: nowrap;
+	gap: 0 2px;
 	margin: 0 0 20px;
 	padding: 0;
-	border-bottom: 1px solid var(--cos-border);
+	/* 用内阴影画分隔线，避免横向滚动容器裁掉页签下划线的 -1px 重叠 */
+	border-bottom: none;
+	box-shadow: inset 0 -1px 0 var(--cos-border);
+	overflow-x: auto;
+	overflow-y: hidden;
+	scrollbar-width: none;
+	-webkit-overflow-scrolling: touch;
 	background: var(--background-primary);
+}
+
+.tencent-cos-settings .cos-tabs::-webkit-scrollbar {
+	display: none;
 }
 
 .tencent-cos-settings .cos-tabs .cos-tab {
 	appearance: none;
+	flex: 0 0 auto;
 	height: auto;
 	min-height: 0;
-	margin: 0 0 -1px;
-	padding: 6px 10px 8px;
+	margin: 0;
+	padding: 6px 8px 8px;
 	border: none;
 	border-bottom: 2px solid transparent;
 	border-radius: 0;
 	background: transparent;
 	box-shadow: none;
 	color: var(--text-muted);
-	font-size: 13.5px;
+	font-size: 13px;
 	font-weight: 500;
 	line-height: 1.4;
 	white-space: nowrap;
@@ -149,6 +162,8 @@
 	justify-content: flex-end;
 	gap: 8px;
 	max-width: 100%;
+	/* 宽控件（输入框 + 按钮）换行到说明下方时仍靠右，保持整列右对齐 */
+	margin-left: auto;
 }
 
 /* 控件：浅灰填充、圆角、无边框，贴合参考图的胶囊式下拉框 */
@@ -319,6 +334,7 @@
 .is-mobile .tencent-cos-settings .cos-card-body .setting-item-control {
 	width: 100%;
 	justify-content: flex-start;
+	margin-left: 0;
 }
 
 .is-mobile .tencent-cos-settings .cos-card-body .setting-item-control input[type='text'],
