@@ -326,6 +326,34 @@
 	color: var(--text-error);
 }
 
+/* 卡片内的独立功能分组：保留原有九页签，只在本地清理卡片内分层。 */
+.tencent-cos-settings .cos-subgroup {
+	margin: 10px 0 8px;
+	padding: 16px 16px 4px;
+	border: 1px solid var(--cos-border);
+	border-radius: 12px;
+	background: var(--background-secondary);
+}
+
+.tencent-cos-settings .cos-subgroup-title {
+	font-size: 14px;
+	font-weight: 600;
+	line-height: 1.4;
+	color: var(--text-normal);
+}
+
+.tencent-cos-settings .cos-subgroup-desc {
+	margin: 3px 0 4px;
+	font-size: 12.5px;
+	line-height: 1.5;
+	color: var(--text-muted);
+}
+
+.tencent-cos-settings .cos-subgroup > .setting-item {
+	padding-left: 0;
+	padding-right: 0;
+}
+
 /* 窄屏 / 移动端：控件换行并占满行宽 */
 .is-mobile .tencent-cos-settings .cos-card-body > .setting-item {
 	flex-direction: column;
@@ -581,6 +609,38 @@
 
 .cos-modal .cos-copy-status:empty {
 	display: none;
+}
+
+.cos-modal .cos-cleanup-list {
+	max-height: 38vh;
+	overflow-y: auto;
+}
+
+.cos-modal .cos-cleanup-path {
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+}
+
+.cos-modal .cos-cleanup-list .setting-item-name {
+	font-family: var(--font-monospace);
+	font-size: 12px;
+	word-break: break-all;
+}
+
+.cos-modal .cos-cleanup-references {
+	display: grid;
+	gap: 6px;
+	padding: 10px 12px;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 10px;
+	background: var(--background-secondary);
+}
+
+.cos-modal .cos-reference-link {
+	color: var(--text-accent);
+	font-size: 12.5px;
+	line-height: 1.45;
+	word-break: break-word;
 }
 
 /* 移动端弹窗贴近全宽 */

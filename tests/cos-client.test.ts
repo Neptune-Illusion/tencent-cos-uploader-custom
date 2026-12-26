@@ -14,9 +14,13 @@ describe('CosClient transport boundary', () => {
 		await client.putObject('中/a (b)%20.png', bytes, 'image/png', md5);
 		const response = await client.headObject('中/a (b)%20.png');
 		await client.getObject('中/a (b)%20.png');
+		request.mockResolvedValueOnce({ status: 200, headers: {}, bytes: new TextEncoder().encode('<VersioningConfiguration><Status>Enabled</Status></VersioningConfiguration>').buffer })
+			.mockResolvedValueOnce({ status: 204, headers: { 'x-cos-delete-marker': 'true', 'x-cos-version-id': 'marker' }, bytes: new ArrayBuffer(0) });
+		await client.deleteObject('中/a (b)%20.png', () => undefined);
 		expect(response.headers.etag).toBe('ABC');
-		expect(request.mock.calls.map(([params]) => params.method)).toEqual(['PUT', 'HEAD', 'GET']);
-		for (const [params] of request.mock.calls) {
+		expect(request.mock.calls.map(([params]) => params.method)).toEqual(['PUT', 'HEAD', 'GET', 'GET', 'DELETE']);
+		expect(request.mock.calls[3][0].url).toMatch(/\/\?versioning=$/);
+		for (const [params] of request.mock.calls.filter((_, i) => i !== 3)) {
 			expect(params.url).toBe('https://b-125.cos.ap-beijing.myqcloud.com/中/a%20%28b%29%2520.png');
 			expect(params.headers).not.toHaveProperty('Host');
 		}
@@ -34,5 +38,13 @@ describe('CosClient transport boundary', () => {
 		await expect(client.testCapabilities()).resolves.toEqual({ list: 'denied', read: 'unknown', write: 'unknown' });
 		request.mockRejectedValueOnce(new Error('sensitive-key q-sign-secret'));
 		await expect(client.headObject('a')).rejects.toThrow('网络请求异常');
+	});
+	it('缺少明确启用的版本保护时禁止 DELETE', async () => {
+		for (const xml of ['', '<VersioningConfiguration><Status>Suspended</Status></VersioningConfiguration>', '<Error><Status>Enabled</Status></Error>']) {
+			const request = vi.fn<RequestAdapter>().mockResolvedValue({ status: 200, headers: {}, bytes: new TextEncoder().encode(xml).buffer });
+			const client = new CosClient({ ...DEFAULT_SETTINGS, bucket: 'b-125', region: 'ap-beijing' }, { secretId: 'id', secretKey: 'secret' }, request);
+			await expect(client.deleteObject('a.png', () => undefined)).rejects.toThrow('版本');
+			expect(request.mock.calls.map(([req]) => req.method)).toEqual(['GET']);
+		}
 	});
 });

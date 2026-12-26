@@ -366,10 +366,11 @@ export class ButtonComponent {
 export class Modal {
 	static lastInstance: Modal | null = null;
 	modalEl = new FakeElement('div', { cls: 'modal' });
+	private readonly contentRoot = new FakeElement('div');
 	contentEl = {
 		empty: vi.fn(),
-		createEl: vi.fn(() => ({ textContent: '' })),
-		createDiv: vi.fn(() => ({})),
+		createEl: vi.fn((tag: string, options?: string | { cls?: string; text?: string; attr?: Record<string, string> }) => this.contentRoot.createEl(tag, options)),
+		createDiv: vi.fn((options?: string | { cls?: string; text?: string; attr?: Record<string, string> }) => this.contentRoot.createDiv(options)),
 	};
 	constructor(public app: unknown) { }
 	open(): void {

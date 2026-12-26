@@ -162,6 +162,31 @@ export class TencentCosUploader {
 	}
 	isCosUrl(url: string): boolean { return parseConfiguredCosUrl(url, this.settings) !== null; }
 	getObjectKeyFromUrl(url: string): string | null { return parseConfiguredCosUrl(url, this.settings)?.key ?? null; }
+	async listPrimaryObjects(): Promise<string[]> {
+		const client = this.client({ ...this.settings });
+		const keys: string[] = [];
+		let marker = '';
+		for (let pages = 0; pages < 1000; pages++) {
+			const prefix = sanitizeObjectPath(this.settings.prefix ?? '');
+			const result = await client.listObjectsPage(prefix ? `${prefix}/` : '', marker);
+			if (result.status !== 200) throw new Error(`COS 列举失败 [HTTP ${result.status}]`);
+			const page = (await import('./cos-client')).parseObjectsPage(result.bytes);
+			keys.push(...page.objects.map(object => object.key));
+			if (!page.truncated || !page.nextMarker || page.nextMarker === marker) return keys;
+			marker = page.nextMarker;
+		}
+		throw new Error('COS 列举页数异常，已停止清理');
+	}
+	async listPrimaryImageObjects(): Promise<string[]> {
+		return (await this.listPrimaryObjects()).filter(key => /\.(?:avif|gif|jpe?g|png|svg|webp)$/i.test(key));
+	}
+	async assertRecycleProtection(): Promise<void> {
+		await this.client({ ...this.settings }).assertVersioning();
+	}
+	async deleteObject(key: string, guard: () => void = () => undefined): Promise<void> {
+		await this.client({ ...this.settings }).deleteObject(key, guard);
+		try { await this.index.invalidate({ ...this.settings }); } catch { /* remote deletion succeeded; stale index is safe for future revalidation */ }
+	}
 }
 
 export class BackupUploadError extends Error {

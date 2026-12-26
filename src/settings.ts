@@ -1,4 +1,5 @@
 import { App, Notice, PluginSettingTab, Setting, debounce } from 'obsidian';
+import { addCleanupAction, type CleanupBackend } from './cleanup-ui';
 import type TencentCosPlugin from './main';
 import type { TencentCosSettings } from './types';
 import { confirmOperation } from './modal';
@@ -271,6 +272,33 @@ export class TencentCosSettingTab extends PluginSettingTab {
 				this.plugin.settings.deleteMode = value; await this.plugin.saveSettings();
 			}));
 
+
+		const cloudRecycle = cleanup.createDiv('cos-subgroup');
+		cloudRecycle.createDiv({ cls: 'cos-subgroup-title', text: '云端回收' });
+		cloudRecycle.createEl('p', { cls: 'cos-subgroup-desc', text: '云端对象只进入腾讯云 COS 原生回收站，不执行直接永久删除；备份桶始终保留。' });
+		this.addToggleSetting(cloudRecycle, {
+			key: 'autoRecycleCos',
+			name: '启用云端自动回收',
+			desc: '开启后，链接移除或笔记删除触发安全扫描；只有版本校验、引用检查和原生回收站保护均通过时才进入等待。',
+		});
+		this.addToggleSetting(cloudRecycle, {
+			key: 'recycleOnLinkRemoval',
+			name: '链接移除后回收',
+			desc: '笔记中的远程链接被移除后参与扫描；共享图片会逐张显示可打开的引用笔记并要求确认。',
+		});
+		this.addToggleSetting(cloudRecycle, {
+			key: 'recycleOnNoteDelete',
+			name: '笔记删除后回收',
+			desc: '笔记删除后参与扫描；扫描只针对当前库，其他库或网站的引用不会被假设为不存在。',
+		});
+		this.addNumberSetting(cloudRecycle, 'recycleDelaySeconds', '回收等待时间（秒）', 0, 86400, true);
+		addCleanupAction(this.app, cloudRecycle, (this.plugin as TencentCosPlugin & { cleanupBackend?: CleanupBackend }).cleanupBackend);
+		new Setting(cloudRecycle).setName('腾讯云回收站管理').setDesc('在腾讯云控制台查看、恢复或手工清理主桶回收站对象；插件不会直接永久删除云端对象。')
+			.addButton(button => button.setButtonText('打开控制台').onClick(() => {
+				if (typeof window !== 'undefined') window.open('https://console.cloud.tencent.com/cos', '_blank', 'noopener,noreferrer');
+			}));
+		new Setting(cloudRecycle).setName('恢复与手工清理指引').setDesc('误回收时先在 COS 控制台回收站恢复；确认无误后再由控制台执行手工清理。插件只负责扫描、显示保护原因和提交回收站操作。');
+
 		const batch = this.addGroup(containerEl, 'batch', '批量与排除规则',
 			'批量任务的并发数，以及不参与上传的文件夹和标签。');
 		this.addNumberSetting(batch, 'batchConcurrency', '批量并发数', 1, 8, true);
@@ -511,7 +539,7 @@ export class TencentCosSettingTab extends PluginSettingTab {
 		}
 	}
 
-	private addNumberSetting(container: HTMLElement, key: 'batchConcurrency' | 'imageQuality' | 'maxImageWidth' | 'maxImageHeight' | 'watermarkOpacity', name: string, min: number, max: number, integer: boolean): void {
+	private addNumberSetting(container: HTMLElement, key: 'batchConcurrency' | 'imageQuality' | 'maxImageWidth' | 'maxImageHeight' | 'watermarkOpacity' | 'recycleDelaySeconds', name: string, min: number, max: number, integer: boolean): void {
 		new Setting(container).setName(name).setDesc(key.startsWith('maxImage') ? '像素，0 表示不限；始终等比缩小，不放大。' : `范围 ${min}–${max}`)
 			.addText((text) => text.setValue(String(this.plugin.settings[key])).onChange(async (raw) => {
 				const value = Number(raw);

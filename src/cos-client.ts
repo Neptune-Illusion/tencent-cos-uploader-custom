@@ -74,7 +74,7 @@ export class CosClient implements ObjectTransport {
 		try { this.cos = new COS({ SecretId: credentials.secretId, SecretKey: credentials.secretKey, Protocol: 'https:' }); }
   catch { throw new Error('COS 客户端初始化失败，请检查凭据及配置'); }
 	}
-	private async send(method: 'PUT' | 'GET' | 'HEAD', key: string, options: { bytes?: ArrayBuffer; headers?: Record<string, string>; query?: Record<string, string> } = {}): Promise<ObjectResponse> {
+	private async send(method: 'PUT' | 'GET' | 'HEAD' | 'DELETE', key: string, options: { bytes?: ArrayBuffer; headers?: Record<string, string>; query?: Record<string, string> } = {}): Promise<ObjectResponse> {
 		if (key || !options.query) assertObjectKey(key);
 		const origin = defaultObjectOrigin(this.target);
 		const pathname = `/${key}`;
@@ -92,7 +92,7 @@ export class CosClient implements ObjectTransport {
 				headers: { ...headers, Authorization: authorization }, ...(options.bytes ? { body: options.bytes, contentType: headers['Content-Type'] } : {}), throw: false
 			});
 			return { ...result, headers: normalizeHeaders(result.headers) };
-		} catch { throw new CosRequestError(method === 'PUT' ? '上传' : method === 'HEAD' ? '校验' : '下载'); }
+		} catch { throw new CosRequestError(method === 'PUT' ? '上传' : method === 'HEAD' ? '校验' : method === 'DELETE' ? '删除' : '下载'); }
 	}
 	async putObject(key: string, bytes: ArrayBuffer, contentType: string, md5: string): Promise<PutReceipt> {
 		const result = await this.send('PUT', key, {
@@ -105,6 +105,25 @@ export class CosClient implements ObjectTransport {
 		return { ...result, key, size: bytes.byteLength };
 	}
 	headObject(key: string): Promise<ObjectResponse> { return this.send('HEAD', key); }
+	async assertVersioning(): Promise<void> {
+		const result = await this.send('GET', '', { query: { versioning: '' } });
+		// Accept only the canonical COS response, not a substring, duplicate status or error document.
+		const enabled = /^\s*(?:<\?xml\s+[^?]+\?>\s*)?<VersioningConfiguration(?:\s+xmlns="[^"<>]+")?\s*>\s*<Status>\s*Enabled\s*<\/Status>\s*<\/VersioningConfiguration>\s*$/;
+		if (result.status !== 200 || !enabled.test(new TextDecoder().decode(result.bytes))) throw new Error('未验证主桶版本控制已启用，禁止回收');
+	}
+	async deleteObject(key: string, guard: () => void = () => undefined): Promise<ObjectResponse> {
+		assertObjectKey(key);
+		const origin = defaultObjectOrigin(this.target);
+		await this.assertVersioning();
+		guard();
+		if (origin !== defaultObjectOrigin(this.target)) throw new Error('主桶配置已变化');
+		// No versionId: create a delete marker, never remove an existing version.
+		const response = await this.send('DELETE', key);
+		if (response.status !== 204) throw new CosRequestError('删除', response.status);
+		const version = response.headers['x-cos-version-id'];
+		if (response.headers['x-cos-delete-marker'] !== 'true' || !version || version === 'null') throw new Error('未确认版本删除标记，请检查主桶');
+		return response;
+	}
 	async getObject(key: string, maximumBytes?: number): Promise<ObjectResponse> {
 		const response = await this.send('GET', key);
 		if (maximumBytes !== undefined && response.bytes.byteLength > maximumBytes) throw new Error('COS 校验失败：回读内容超过允许大小');

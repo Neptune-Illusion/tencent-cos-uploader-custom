@@ -9,6 +9,7 @@ const RANGES: Partial<Record<keyof TencentCosSettings, readonly [number, number,
 	batchConcurrency: [1, 8, true], imageQuality: [1, 100, true],
 	maxImageWidth: [0, Number.MAX_SAFE_INTEGER, true], maxImageHeight: [0, Number.MAX_SAFE_INTEGER, true],
 	watermarkOpacity: [0, 1, false], expiration: [1, Number.MAX_SAFE_INTEGER, true],
+	recycleDelaySeconds: [0, 86400, true],
 };
 
 /** 仅接纳已知字段和原类型；加载迁移不写盘。 */

@@ -47,6 +47,10 @@ beforeEach(() => {
 });
 
 describe('display', () => {
+	it('disables remote cleanup without a safe backend', () => {
+		render();
+		expect(setting('清理云端孤立图片').button?.disabled).toBe(true);
+	});
 	it('按分组顺序渲染全部设置项（单页全展开，无折叠/隐藏）', () => {
 		const { tab } = render();
 
@@ -78,6 +82,14 @@ describe('display', () => {
 			'水印位置',
 			'上传后删除本地附件',
 			'本地删除方式',
+			'启用云端自动回收',
+			'链接移除后回收',
+			'笔记删除后回收',
+			'回收等待时间（秒）',
+			'清理云端孤立图片',
+			'取消云端回收等待',
+			'腾讯云回收站管理',
+			'恢复与手工清理指引',
 			'批量并发数',
 			'排除文件夹',
 			'排除标签',
@@ -288,6 +300,21 @@ describe('开关设置项', () => {
 
 		expect(plugin.settings.manualUploadMode).toBe(true);
 		expect(Notice.messages).toEqual([]);
+	});
+
+	it('云端回收开关与等待时间保存，不影响本地删除设置', async () => {
+		const { plugin } = render({ deleteLocalAfterUpload: false });
+		await toggle('启用云端自动回收', false);
+		await toggle('链接移除后回收', false);
+		await toggle('笔记删除后回收', false);
+		await type('回收等待时间（秒）', '60');
+		expect(plugin.settings).toMatchObject({
+			autoRecycleCos: false,
+			recycleOnLinkRemoval: false,
+			recycleOnNoteDelete: false,
+			recycleDelaySeconds: 60,
+			deleteLocalAfterUpload: false,
+		});
 	});
 });
 

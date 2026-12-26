@@ -8,8 +8,14 @@ describe('settings migration', () => {
 		const settings = normalizeSettings({ secretKey: 'legacy', deleteLocalAfterUpload: true, customDomain: 'cdn.example.com' });
 		expect(settings).toMatchObject({
 			secretKey: 'legacy', customDomain: 'cdn.example.com', settingsVersion: 1,
-			deleteLocalAfterUpload: true, deleteMode: 'trash', verifyAfterUpload: true, dedupeByHash: true, allowCustomCdnDomain: false
+			deleteLocalAfterUpload: true, deleteMode: 'trash', verifyAfterUpload: true, dedupeByHash: true, allowCustomCdnDomain: false,
+			autoRecycleCos: true, recycleOnLinkRemoval: true, recycleOnNoteDelete: true, recycleDelaySeconds: 10,
 		});
+	});
+	it('云端回收等待时间限制为 0–86400 秒整数', () => {
+		expect(normalizeSettings({ recycleDelaySeconds: -3 }).recycleDelaySeconds).toBe(0);
+		expect(normalizeSettings({ recycleDelaySeconds: 86401.8 }).recycleDelaySeconds).toBe(86400);
+		expect(normalizeSettings({ recycleDelaySeconds: 30 }).recycleDelaySeconds).toBe(30);
 	});
 	it('严格字段类型、有限数、整数、范围和枚举，拒绝任意字段', () => {
 		const warn = vi.fn();

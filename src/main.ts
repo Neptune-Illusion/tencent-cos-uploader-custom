@@ -16,7 +16,7 @@ import { ImageResizer } from './image-resizer';
 import { confirmOperation, requestMasterPassword, previewBatch, BatchProgressModal, showBatchReport, requestOrphanCheck, showLinkCheckReport } from './modal';
 import { LinkChecker, formatLinkCheckReport } from './link-checker';
 import { CosClient } from './cos-client';
-import { defaultObjectOrigin } from './domain-policy';
+import { defaultObjectOrigin, parseConfiguredCosUrl } from './domain-policy';
 import { resolveLocalAttachment, isUploadableAttachment } from './attachment-resolver';
 import { shouldExcludeNote } from './exclusion-rules';
 import { NoteTransaction, type EditorBinding } from './note-transaction';
@@ -34,6 +34,8 @@ import {
 	type TencentCosSettings,
 } from './types';
 import { TencentCosUploader } from './uploader';
+import { RemoteDeletionCoordinator, type RemoteDeletionAdapter } from './remote-deletion';
+import { confirmSharedImage, type CleanupBackend } from './cleanup-ui';
 import {
 	getErrorMessage,
 } from './utils';
@@ -66,10 +68,30 @@ export default class TencentCosPlugin extends Plugin {
 	private linkProgress: BatchProgressModal | null = null;
 	private permanentModeConfirmed = false;
 	private readonly downloadPaths = new Map<string, number>();
+	/** 最近一次编辑器快照，用于识别删除前的 COS 链接。 */
+	private readonly noteSnapshots = new Map<string, string>();
+	private readonly pendingRemoteDeletionChecks = new Map<string, { previous: string; next: string; timer: number }>();
+	private readonly suppressedRemoteDeletionNotes = new Set<string>();
+	private cleanupCoordinator: RemoteDeletionCoordinator | null = null;
+	cleanupBackend?: CleanupBackend;
 
 	override async onload(): Promise<void> {
 		await this.loadSettings();
-		for (const event of ['modify', 'create', 'delete', 'rename'] as const) this.registerEvent(this.app.vault.on(event as 'modify', () => { this.vaultRevision++; }));
+		this.cleanupBackend = this.createCleanupBackend();
+		for (const event of ['modify', 'create', 'delete', 'rename'] as const) this.registerEvent(this.app.vault.on(event as 'modify', (file, oldPath?: string) => {
+			this.vaultRevision++;
+			if (event === 'rename' && file instanceof TFile && oldPath) {
+				const snapshot = this.noteSnapshots.get(oldPath);
+				if (snapshot !== undefined) { this.noteSnapshots.delete(oldPath); this.noteSnapshots.set(file.path, snapshot); }
+				const pending = this.pendingRemoteDeletionChecks.get(oldPath);
+				if (pending) { window.clearTimeout(pending.timer); this.pendingRemoteDeletionChecks.delete(oldPath); this.pendingRemoteDeletionChecks.set(file.path, { ...pending, timer: window.setTimeout(() => void this.flushRemovedCosLinks(file), this.settings.recycleDelaySeconds * 1000) }); }
+			}
+			if (event === 'delete' && file instanceof TFile) void this.handleDeletedNote(file);
+			if (event === 'modify' && file instanceof TFile && file.extension.toLowerCase() === 'md') {
+				const revision = this.vaultRevision;
+				void this.app.vault.read(file).then(text => { if (revision === this.vaultRevision) this.noteSnapshots.set(file.path, text); }).catch(() => undefined);
+			}
+		}));
 		this.awaitingFirstSetup = !this.isConfigured();
 
 		this.addSettingTab(new TencentCosSettingTab(this.app, this));
@@ -81,9 +103,19 @@ export default class TencentCosPlugin extends Plugin {
 
 		// 启动阶段 vault 会为每个已有文件触发 create，等布局就绪后再监听
 		this.app.workspace.onLayoutReady(() => {
+			for (const file of this.app.vault.getFiles().filter(item => item instanceof TFile && item.extension.toLowerCase() === 'md')) {
+				const revision = this.vaultRevision;
+				void this.app.vault.read(file).then(text => { if (revision === this.vaultRevision) this.noteSnapshots.set(file.path, text); }).catch(() => undefined);
+			}
 			this.registerEvent(
 				this.app.vault.on('create', (file) => {
-					if (file instanceof TFile) this.scheduleAutoUpload(file);
+					if (file instanceof TFile) {
+						this.scheduleAutoUpload(file);
+						if (file.extension.toLowerCase() === 'md') {
+							const revision = this.vaultRevision;
+							void this.app.vault.read(file).then(text => { if (revision === this.vaultRevision) this.noteSnapshots.set(file.path, text); }).catch(() => undefined);
+						}
+					}
 				}),
 			);
 		});
@@ -105,6 +137,10 @@ export default class TencentCosPlugin extends Plugin {
 			window.clearTimeout(timer);
 		}
 		this.pendingAutoUploads.clear();
+		this.cleanupCoordinator?.cancelPending();
+		for (const pending of this.pendingRemoteDeletionChecks.values()) window.clearTimeout(pending.timer);
+		this.pendingRemoteDeletionChecks.clear();
+		this.suppressedRemoteDeletionNotes.clear();
 		new Notice('你的图床插件已卸载!');
 	}
 
@@ -257,7 +293,18 @@ export default class TencentCosPlugin extends Plugin {
 
 	private registerEditorEvents(): void {
 		const { workspace } = this.app;
-		this.registerEvent(workspace.on('editor-change', () => { this.vaultRevision++; }));
+		this.registerEvent(workspace.on('editor-change', (editor: Editor, info: EditorInfo) => {
+			this.vaultRevision++;
+			const note = info?.file;
+			if (!note || note.extension.toLowerCase() !== 'md') return;
+			const next = editor.getValue();
+			const previous = this.noteSnapshots.get(note.path);
+			this.noteSnapshots.set(note.path, next);
+			if (previous !== undefined) void this.handleRemovedCosLinks(note, previous, next);
+			else void this.app.vault.read(note).then((diskText) => {
+				if (diskText !== next) void this.handleRemovedCosLinks(note, diskText, next);
+			}).catch(() => undefined);
+		}));
 
 		this.registerEvent(
 			workspace.on('editor-drop', (event, editor, info) => {
@@ -348,6 +395,42 @@ export default class TencentCosPlugin extends Plugin {
 		this.addCommand({ id: 'download-all-cos-attachments-to-vault', name: '批量下载 COS 附件到本地', callback: () => this.runBatch('download') });
 		this.addCommand({ id: 'check-cos-links', name: '检查 COS 链接（体检）', callback: () => this.checkCosLinks() });
 		this.addCommand({ id: 'upload-current-note-images-to-cos', name: '上传当前笔记图片到 COS', callback: () => this.uploadCurrentNoteImages() });
+	}
+	private createCleanupBackend(): CleanupBackend {
+		const adapter: RemoteDeletionAdapter = {
+			listNotes: () => this.app.vault.getFiles().filter(file => file instanceof TFile && ['md', 'canvas', 'json', 'html', 'htm', 'txt', 'csv', 'xml'].includes(file.extension.toLowerCase())).map(file => file.path),
+			readNote: async path => { const file = this.app.vault.getAbstractFileByPath(path); if (!(file instanceof TFile)) throw new Error('文件不存在'); return this.app.vault.read(file); },
+			getEditorTexts: () => this.app.workspace.getLeavesOfType('markdown').flatMap(leaf => { const view = leaf.view as MarkdownView; return view?.editor ? [view.editor.getValue()] : []; }),
+			getRevision: () => this.vaultRevision,
+			getGeneration: () => this.credentialGeneration,
+			getFingerprint: () => JSON.stringify({ bucket: this.settings.bucket, region: this.settings.region, prefix: this.settings.prefix, customDomain: this.settings.customDomain, autoRecycleCos: this.settings.autoRecycleCos, recycleOnLinkRemoval: this.settings.recycleOnLinkRemoval, recycleOnNoteDelete: this.settings.recycleOnNoteDelete }),
+			getSettings: () => ({ bucket: this.settings.bucket, region: this.settings.region, prefix: this.settings.prefix, customDomain: this.settings.customDomain, allowCustomCdnDomain: this.settings.allowCustomCdnDomain, publicRead: this.settings.publicRead, expiration: this.settings.expiration }),
+			getCandidates: async () => (await this.ensureUploader('扫描 COS 孤立对象')).listPrimaryImageObjects(),
+			archiveObject: async (key, guard) => { await (await this.ensureUploader('回收 COS 对象')).deleteObject(key, guard); },
+			checkProtection: async () => { await (await this.ensureUploader('验证 COS 回收保护')).assertRecycleProtection(); return true; },
+			isImageKey: key => /\.(?:avif|gif|jpe?g|png|svg|webp)$/i.test(key),
+		};
+		this.cleanupCoordinator = new RemoteDeletionCoordinator(adapter);
+		return {
+			checkProtection: () => this.cleanupCoordinator!.checkProtection(),
+			cancelPending: () => this.cleanupCoordinator!.cancelPending(),
+			scanOrphans: async () => {
+				const uploader = await this.ensureUploader('扫描 COS 孤立对象');
+				let recycle: 'native-verified' | 'unknown' = 'unknown';
+				try { await uploader.assertRecycleProtection(); recycle = 'native-verified'; } catch { /* fail closed: UI will disable cleanup */ }
+				const review = recycle === 'native-verified' ? await this.cleanupCoordinator!.scanOrphans() : { complete: false, safe: [], shared: [], references: new Map<string, string[]>(), revision: this.vaultRevision, generation: this.credentialGeneration, fingerprint: JSON.stringify({ bucket: this.settings.bucket, region: this.settings.region, prefix: this.settings.prefix, customDomain: this.settings.customDomain }), reason: 'scan-failed' as const };
+				return { state: review.complete ? 'complete' : 'incomplete', recycle, vaultName: this.app.vault.getName(), bucket: this.settings.bucket,
+					scanId: `${review.revision}-${review.generation}`, snapshotHash: String(review.revision), configFingerprint: review.fingerprint,
+					objects: [...review.safe, ...review.shared].map(key => ({ key, referenceCount: review.references.get(key)?.length ?? 0, status: review.shared.includes(key) ? 'retained-referenced' as const : 'eligible' as const })) };
+			},
+			cleanupSelected: async input => {
+				if (!await this.cleanupCoordinator!.checkProtection()) return { state: 'failed', recycleOutcome: 'unknown', recycled: [] };
+				const current = await this.cleanupCoordinator!.scanOrphans();
+				if (!current.complete || `${current.revision}-${current.generation}` !== input.scanId || String(current.revision) !== input.snapshotHash || current.fingerprint !== input.configFingerprint) return { state: 'stale', recycleOutcome: 'unknown', recycled: [] };
+				const result = await this.cleanupCoordinator!.archive(input.keys);
+				return { state: result.complete ? 'complete' : 'stale', recycleOutcome: result.complete && result.archived.length === input.keys.length ? 'native-recycled' : 'unknown', recycled: result.archived };
+			},
+		};
 	}
 	private async uploadCurrentNoteImages(): Promise<void> {
 		// 在任何异步解锁/确认前固定笔记身份。
@@ -573,6 +656,59 @@ export default class TencentCosPlugin extends Plugin {
 	private notifyCleanup(result: NoteResult): void {
 		for (const failure of result.failures.filter(x => x.stage === 'delete')) new Notice(`${failure.raw}: ${failure.reason}`);
 	}
+	private cosKeys(text: string): Set<string> {
+		const keys = new Set<string>();
+		for (const link of extractAttachmentLinks(text).filter(item => item.isExternal && item.isImage)) {
+			const key = parseConfiguredCosUrl(link.path, this.settings)?.key ?? this.uploader?.getObjectKeyFromUrl(link.path);
+			if (key) keys.add(key);
+		}
+		return keys;
+	}
+	private async handleRemovedCosLinks(note: TFile, previous: string, next: string): Promise<void> {
+	if (this.suppressedRemoteDeletionNotes.has(note.path) || !this.settings.autoRecycleCos || !this.settings.recycleOnLinkRemoval) return;
+	const prior = this.pendingRemoteDeletionChecks.get(note.path);
+	if (prior) {
+		window.clearTimeout(prior.timer);
+		prior.next = next;
+		prior.timer = window.setTimeout(() => void this.flushRemovedCosLinks(note), this.settings.recycleDelaySeconds * 1000);
+		return;
+	}
+	const pending = { previous, next, timer: 0 };
+	pending.timer = window.setTimeout(() => void this.flushRemovedCosLinks(note), this.settings.recycleDelaySeconds * 1000);
+	this.pendingRemoteDeletionChecks.set(note.path, pending);
+	}
+	private async flushRemovedCosLinks(note: TFile): Promise<void> {
+	const pending = this.pendingRemoteDeletionChecks.get(note.path);
+	if (!pending) return;
+	this.pendingRemoteDeletionChecks.delete(note.path);
+	if (this.suppressedRemoteDeletionNotes.has(note.path) || !this.settings.autoRecycleCos || !this.settings.recycleOnLinkRemoval) return;
+	const oldKeys = this.cosKeys(pending.previous), newKeys = this.cosKeys(pending.next);
+	const removed = [...oldKeys].filter(key => !newKeys.has(key));
+	if (removed.length) await this.deleteRemoteObjects(removed, 0);
+	}
+	private async handleDeletedNote(file: TFile): Promise<void> {
+		if (file.extension.toLowerCase() !== 'md') return;
+		const text = this.noteSnapshots.get(file.path);
+		this.noteSnapshots.delete(file.path);
+		if (!text || !this.settings.autoRecycleCos || !this.settings.recycleOnNoteDelete) return;
+		const keys = [...this.cosKeys(text)];
+		if (keys.length) await this.deleteRemoteObjects(keys);
+	}
+	private async deleteRemoteObjects(keys: string[], gracePeriodMs = this.settings.recycleDelaySeconds * 1000): Promise<void> {
+		if (!this.cleanupCoordinator) return;
+		const review = await this.cleanupCoordinator.review(keys);
+		if (!review.complete) { new Notice('COS 清理扫描不完整或配置已变化，已保留对象'); return; }
+		const approvedShared: string[] = [];
+		for (const key of review.shared) {
+			const references = review.references.get(key) ?? [];
+			const confirmed = await confirmSharedImage(this.app, { state: 'complete', recycle: 'native-verified', vaultName: this.app.vault.getName(), bucket: this.settings.bucket, key, references });
+			if (confirmed) approvedShared.push(key);
+		}
+		const result = await this.cleanupCoordinator.archive(keys, approvedShared, gracePeriodMs);
+		if (!result.complete) { new Notice('COS 清理扫描不完整或配置已变化，已保留对象'); return; }
+		if (result.archived.length) new Notice(`已将 ${result.archived.length} 个 COS 对象移入原生回收站${result.shared.length ? `，${result.shared.length} 个共享对象已保留` : ''}`);
+		else if (result.shared.length) new Notice(`COS 对象仍被当前库引用，已保留 ${result.shared.length} 个`);
+	}
 	private async syncNoteAttachments(note: TFile, notify = true, aggregate?: TransferStatistics): Promise<SyncStats> {
 		const service = await this.syncService();
 		const text = service.settings.excludedTags.trim() ? (await this.transaction().snapshot(note)).text : undefined;
@@ -587,8 +723,11 @@ export default class TencentCosPlugin extends Plugin {
 		return result;
 	}
 	private async downloadCosAttachmentsInNote(note: TFile): Promise<{ downloadedCount: number; failedCount: number }> {
-		const result = await (await this.syncService()).run(note, { direction: 'download' });
-		return { downloadedCount: result.downloadedCount, failedCount: result.failedCount };
+		this.suppressedRemoteDeletionNotes.add(note.path);
+		try {
+			const result = await (await this.syncService()).run(note, { direction: 'download' });
+			return { downloadedCount: result.downloadedCount, failedCount: result.failedCount };
+		} finally { this.suppressedRemoteDeletionNotes.delete(note.path); }
 	}
 	private async safelyDeleteLocalAttachment(file: TFile): Promise<void> {
 		if (file.extension.toLowerCase() === 'md') console.warn('安全保护拦截：禁止删除 Markdown 文件:', file.path);

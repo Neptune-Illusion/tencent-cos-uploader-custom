@@ -72,6 +72,12 @@ export interface TencentCosSettings {
 	manualUploadMode: boolean;
 	namingPattern: string;
 	deleteLocalAfterUpload: boolean;
+	/** 云端对象仅进入 COS 原生回收站，不直接永久删除。 */
+	autoRecycleCos: boolean;
+	recycleOnLinkRemoval: boolean;
+	recycleOnNoteDelete: boolean;
+	/** 云端回收等待时间（秒），范围 0–86400。 */
+	recycleDelaySeconds: number;
 }
 
 export const DEFAULT_SETTINGS: TencentCosSettings = {
@@ -100,6 +106,10 @@ export const DEFAULT_SETTINGS: TencentCosSettings = {
 	manualUploadMode: false,
 	namingPattern: '{notename}-{timestamp}-{counter}',
 	deleteLocalAfterUpload: false,
+	autoRecycleCos: true,
+	recycleOnLinkRemoval: true,
+	recycleOnNoteDelete: true,
+	recycleDelaySeconds: 10,
 };
 
 /** 上传时用于命名模板的笔记上下文 */
